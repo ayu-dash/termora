@@ -7,7 +7,5 @@ publish = false
 [workspace]
 
 [dependencies]
-# Example candidates (evaluate before use):
-# alacritty_terminal = "<verify-version>"
-# vte = "<verify-version>"
-# anyhow = "<verify-version>"
+alacritty_terminal = "0.26.0"
+anyhow = "1.0"
