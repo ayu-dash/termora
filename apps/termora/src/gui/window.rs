@@ -83,6 +83,8 @@ struct DrawContext<'a> {
     palette: &'a ColorConfig,
     font_family: &'a str,
     font_size: f32,
+    search_ui: &'a Rc<SearchUi>,
+    drawing_area: &'a DrawingArea,
 }
 
 struct Pane {
@@ -108,6 +110,7 @@ struct SearchUi {
     entry: gtk4::SearchEntry,
     container: gtk4::Box,
     last_match: Rc<RefCell<Option<(i32, usize)>>>,
+    query: Rc<RefCell<String>>,
 }
 
 fn focused_runtime(split_state: &Rc<RefCell<SplitState>>) -> Option<PaneRuntime> {
@@ -132,6 +135,7 @@ fn perform_search(
     forward: bool,
 ) {
     let query = query.trim();
+    *search_ui.query.borrow_mut() = query.to_string();
     if query.is_empty() {
         *search_ui.last_match.borrow_mut() = None;
         return;
@@ -308,6 +312,8 @@ fn create_pane(
     let selection_draw = selection_rc.clone();
     let palette_draw = palette_rc.clone();
     let font_family_draw = font_family.clone();
+    let search_draw = search_ui.clone();
+    let drawing_draw_area = drawing_area.clone();
     drawing_area.set_draw_func(move |_area, cr, width, height| {
         let ctx = DrawContext {
             session: &session_draw,
@@ -316,6 +322,8 @@ fn create_pane(
             palette: &palette_draw,
             font_family: &font_family_draw,
             font_size,
+            search_ui: &search_draw,
+            drawing_area: &drawing_draw_area,
         };
         draw_terminal(cr, width, height, &ctx);
     });
@@ -1362,14 +1370,17 @@ pub fn build_ui(app: &Application) {
     search_entry.set_placeholder_text(Some("Search… (Enter: next, Shift+Enter: prev, Esc: close)"));
     search_entry.set_hexpand(false);
     search_entry.set_width_chars(28);
+    search_entry.add_css_class("termora-search-entry");
     let search_container = GtkBox::new(Orientation::Horizontal, 0);
     search_container.append(&search_entry);
     search_container.set_visible(false);
     search_container.set_margin_end(110);
+    search_container.add_css_class("termora-search");
     let search_ui_rc = Rc::new(SearchUi {
         entry: search_entry.clone(),
         container: search_container.clone(),
         last_match: Rc::new(RefCell::new(None)),
+        query: Rc::new(RefCell::new(String::new())),
     });
 
     // Top area: dynamic title of focused pane + space for window controls.
@@ -1520,7 +1531,19 @@ pub fn build_ui(app: &Application) {
              .termora-dynamic-island .island-btn.maximize {{ background-color: #28c840; }} \
              .termora-dynamic-island .island-btn:hover {{ filter: brightness(0.92); }} \
              .termora-dynamic-island .island-btn:active {{ filter: brightness(0.85); }} \
-             paned > separator {{ background-color: rgba(255,255,255,0.08); min-width: 2px; min-height: 2px; }}",
+             paned > separator {{ background-color: rgba(255,255,255,0.08); min-width: 2px; min-height: 2px; }} \
+             .termora-search {{ margin-top: 2px; margin-bottom: 2px; }} \
+             .termora-search-entry, .termora-search-entry text, .termora-search-entry entry {{ \
+                background-color: rgba(255,255,255,0.08); \
+                color: rgba(235,235,235,0.95); \
+                caret-color: rgba(235,235,235,0.95); \
+                border: 1px solid rgba(255,255,255,0.16); \
+                border-radius: 6px; \
+                box-shadow: none; \
+                min-height: 22px; \
+             }} \
+             .termora-search-entry:focus {{ border-color: rgba(122, 162, 247, 0.85); }} \
+             .termora-search-entry placeholder {{ color: rgba(220,220,220,0.45); }}",
             bg = bg_css
         ));
         gtk4::style_context_add_provider_for_display(
@@ -1532,6 +1555,11 @@ pub fn build_ui(app: &Application) {
 
     // Wire search UI behavior
     {
+        let search_ui_changed = search_ui_rc.clone();
+        search_entry.connect_changed(move |_entry| {
+            // Query text changed; clear stale match highlight until next search action.
+            *search_ui_changed.last_match.borrow_mut() = None;
+        });
         let split_for_search = split_state.clone();
         let search_ui_search = search_ui_rc.clone();
         search_entry.connect_activate(move |entry| {
@@ -1543,6 +1571,7 @@ pub fn build_ui(app: &Application) {
         search_entry.connect_stop_search(move |_entry| {
             search_ui_stop.container.set_visible(false);
             *search_ui_stop.last_match.borrow_mut() = None;
+            search_ui_stop.query.borrow_mut().clear();
             focus_focused_or_first_pane(&split_for_stop);
         });
         let search_key = gtk4::EventControllerKey::new();
@@ -1553,6 +1582,7 @@ pub fn build_ui(app: &Application) {
             if keyval == Key::Escape {
                 search_ui_key.container.set_visible(false);
                 *search_ui_key.last_match.borrow_mut() = None;
+                search_ui_key.query.borrow_mut().clear();
                 focus_focused_or_first_pane(&split_for_key_search);
                 return glib::Propagation::Stop;
             }
@@ -1919,6 +1949,23 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
     let viewport = s.engine.render_viewport(ctx.palette);
     drop(s);
 
+    // Current search match highlight (focused pane while search UI visible).
+    let search_match: Option<(i32, usize, usize)> =
+        if ctx.search_ui.container.is_visible() && ctx.drawing_area.has_focus() {
+            let q = ctx.search_ui.query.borrow();
+            let qlen = q.chars().count();
+            if qlen == 0 {
+                None
+            } else {
+                ctx.search_ui
+                    .last_match
+                    .borrow()
+                    .map(|(line, col)| (line, col, qlen))
+            }
+        } else {
+            None
+        };
+
     // Clip drawing to terminal content area to avoid visual overflow.
     let content_w = (width as f64 - CONTENT_PADDING_X * 2.0).max(0.0);
     let content_h = height as f64;
@@ -1951,11 +1998,21 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
                 let _ = cr.fill();
             }
 
-            // Selection highlight: tint per selected cell.
+            // Selection and search highlights.
             let grid_row = r as i32 - display_offset as i32;
             for cc in c..(c + cell_w_units).min(cols) {
+                let mut drew = false;
+                if let Some((mline, mcol, mlen)) = search_match {
+                    if grid_row == mline && cc >= mcol && cc < mcol + mlen {
+                        cr.set_source_rgba(0.95, 0.75, 0.20, 0.45);
+                        cr.rectangle(CONTENT_PADDING_X + cc as f64 * m_w, y, m_w, m_h);
+                        let _ = cr.fill();
+                        drew = true;
+                    }
+                }
                 if sel.contains_grid(grid_row, cc as i32) {
-                    cr.set_source_rgba(0.25, 0.45, 0.85, 0.30);
+                    // Blend selection over search highlight if overlapping.
+                    cr.set_source_rgba(0.25, 0.45, 0.85, if drew { 0.28 } else { 0.30 });
                     cr.rectangle(CONTENT_PADDING_X + cc as f64 * m_w, y, m_w, m_h);
                     let _ = cr.fill();
                 }
