@@ -247,20 +247,32 @@ pub fn build_ui(app: &Application) {
     let selection_src = selection_rc.clone();
     let metrics_src = metrics.clone();
     drag_source.connect_prepare(move |_src, x, y| {
+        let current_modifiers = gdk::Display::default()
+            .and_then(|d| d.default_seat())
+            .and_then(|s| s.keyboard())
+            .map(|k| k.modifier_state())
+            .unwrap_or(gdk::ModifierType::empty());
+
         let (text, from_selection) = {
             let sel = selection_src.borrow();
             let has_completed_selection = !sel.active && sel.normalized().is_some();
             if has_completed_selection {
                 let s = session_src.borrow();
                 (selected_text(&s, &sel), true)
-            } else {
-                // Smart drag-out: infer path token/line under cursor when nothing is selected.
+            } else if current_modifiers.contains(gdk::ModifierType::ALT_MASK) {
+                // Alt+drag: smart drag-out of file/path under cursor without prior selection.
                 let s = session_src.borrow();
                 (text_at_point_for_path(x, y, &s, &metrics_src), false)
+            } else {
+                (None, false)
             }
         };
 
-        let text = text?;
+        let Some(text) = text else {
+            // No eligible drag payload: allow normal text selection.
+            return None;
+        };
+
         let paths = selected_existing_paths(&text);
         if paths.is_empty() {
             if from_selection {
@@ -274,7 +286,6 @@ pub fn build_ui(app: &Application) {
                     &bytes_text,
                 ));
             }
-            // No selection and no resolvable path under cursor: allow normal selection gesture.
             return None;
         }
 
