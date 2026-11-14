@@ -345,10 +345,6 @@ pub fn build_ui(app: &Application) {
     // "Dynamic island" style floating window controls at top-right.
     let controls_pill = GtkBox::new(Orientation::Horizontal, 4);
     controls_pill.add_css_class("termora-dynamic-island");
-    controls_pill.set_halign(gtk4::Align::End);
-    controls_pill.set_valign(gtk4::Align::Start);
-    controls_pill.set_margin_top(8);
-    controls_pill.set_margin_end(8);
 
     let minimize_btn = gtk4::Button::from_icon_name("window-minimize-symbolic");
     minimize_btn.add_css_class("flat");
@@ -364,7 +360,15 @@ pub fn build_ui(app: &Application) {
     controls_pill.append(&minimize_btn);
     controls_pill.append(&maximize_btn);
     controls_pill.append(&close_btn);
-    overlay.add_overlay(&controls_pill);
+
+    // Allow dragging the window via the floating pill area.
+    let controls_handle = gtk4::WindowHandle::new();
+    controls_handle.set_child(Some(&controls_pill));
+    controls_handle.set_halign(gtk4::Align::End);
+    controls_handle.set_valign(gtk4::Align::Start);
+    controls_handle.set_margin_top(8);
+    controls_handle.set_margin_end(8);
+    overlay.add_overlay(&controls_handle);
 
     let window = ApplicationWindow::builder()
         .application(app)
