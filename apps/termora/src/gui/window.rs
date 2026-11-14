@@ -231,6 +231,28 @@ pub fn build_ui(app: &Application) {
     });
     drawing_area.add_controller(drag_gesture);
 
+    // Mouse wheel / touchpad scrolling through terminal scrollback.
+    let scroll_controller =
+        gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
+    let session_scroll = session_rc.clone();
+    let drawing_scroll = drawing_area.clone();
+    scroll_controller.connect_scroll(move |_ctrl, _dx, dy| {
+        if dy == 0.0 {
+            return glib::Propagation::Proceed;
+        }
+        let lines = dy.abs().ceil().max(1.0) as usize * 3;
+        if let Ok(mut s) = session_scroll.try_borrow_mut() {
+            if dy < 0.0 {
+                s.engine.scroll_display_up(lines);
+            } else {
+                s.engine.scroll_display_down(lines);
+            }
+        }
+        drawing_scroll.queue_draw();
+        glib::Propagation::Stop
+    });
+    drawing_area.add_controller(scroll_controller);
+
     // Poll PTY output and redraw.
     let drawing_poll = drawing_area.clone();
     let session_poll = session_rc.clone();
