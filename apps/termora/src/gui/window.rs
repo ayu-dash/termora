@@ -806,19 +806,41 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
         m.line_height = mh as f64;
     }
 
+    let (m_w, m_h) = {
+        let m = ctx.metrics.borrow();
+        (m.char_width.max(1.0), m.line_height.max(1.0))
+    };
+
+    // Keep PTY/grid size in sync with current measured cell metrics.
+    let usable_width = (width as f64 - CONTENT_PADDING_X * 2.0).max(m_w);
+    let desired_cols = (usable_width / m_w).floor().max(2.0) as u16;
+    let desired_rows = ((height as f64) / m_h).floor().max(2.0) as u16;
+    if let Ok(mut s) = ctx.session.try_borrow_mut() {
+        let (cur_c, cur_r) = s.engine.size();
+        if cur_c != desired_cols || cur_r != desired_rows {
+            let _ = s.resize(desired_cols, desired_rows);
+        }
+    }
+
     let s = match ctx.session.try_borrow() {
         Ok(s) => s,
         Err(_) => return,
     };
     let (cols_u16, rows_u16) = s.engine.size();
     let (cols, rows) = (cols_u16 as usize, rows_u16 as usize);
-    let (m_w, m_h) = {
-        let m = ctx.metrics.borrow();
-        (m.char_width, m.line_height)
-    };
+    let (cursor_line, cursor_col) = s.engine.cursor();
+    let display_offset = s.engine.display_offset();
     let sel = ctx.selection.borrow();
     let default_bg = Rgb::from(ctx.palette.background);
     let viewport = s.engine.render_viewport(ctx.palette);
+    drop(s);
+
+    // Clip drawing to terminal content area to avoid visual overflow.
+    let content_w = (width as f64 - CONTENT_PADDING_X * 2.0).max(0.0);
+    let content_h = height as f64;
+    let _ = cr.save();
+    cr.rectangle(CONTENT_PADDING_X, 0.0, content_w, content_h);
+    cr.clip();
 
     for (r, row_cells) in viewport.iter().enumerate().take(rows) {
         if row_cells.is_empty() {
@@ -972,17 +994,18 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
         }
     }
 
+    let _ = cr.restore();
+
     // Cursor
-    if s.engine.display_offset() == 0 {
-        let (cur_line, cur_col) = s.engine.cursor();
-        if cur_line >= 0 && (cur_line as usize) < rows && cur_col < cols {
-            let x = CONTENT_PADDING_X + cur_col as f64 * m_w;
-            let y = cur_line as f64 * m_h;
-            let cursor_rgb = Rgb::from(ctx.palette.cursor);
-            cr.set_source_rgba(sr(cursor_rgb.r), sr(cursor_rgb.g), sr(cursor_rgb.b), 0.75);
-            cr.rectangle(x, y, m_w.max(2.0), m_h.max(2.0));
-            let _ = cr.stroke();
-        }
+    if display_offset == 0 && cursor_line >= 0 && (cursor_line as usize) < rows && cursor_col < cols
+    {
+        let x = CONTENT_PADDING_X + cursor_col as f64 * m_w;
+        let y = cursor_line as f64 * m_h;
+        // draw cursor within frame clip (already restored content clip)
+        let cursor_rgb = Rgb::from(ctx.palette.cursor);
+        cr.set_source_rgba(sr(cursor_rgb.r), sr(cursor_rgb.g), sr(cursor_rgb.b), 0.75);
+        cr.rectangle(x, y, m_w.max(2.0), m_h.max(2.0));
+        let _ = cr.stroke();
     }
     let _ = (width, height);
 }
