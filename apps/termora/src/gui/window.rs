@@ -340,8 +340,16 @@ pub fn build_ui(app: &Application) {
     });
     drawing_area.add_controller(drop_text);
 
+    // Reserve top area for floating controls so terminal text is not covered.
+    let top_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    top_spacer.set_size_request(-1, 40);
+    top_spacer.add_css_class("termora-top-inset");
+    let content_box = GtkBox::new(Orientation::Vertical, 0);
+    content_box.append(&top_spacer);
+    content_box.append(&drawing_area);
+
     let overlay = gtk4::Overlay::new();
-    overlay.set_child(Some(&drawing_area));
+    overlay.set_child(Some(&content_box));
 
     // "Dynamic island" style floating window controls at top-right.
     let controls_pill = GtkBox::new(Orientation::Horizontal, 4);
@@ -367,7 +375,7 @@ pub fn build_ui(app: &Application) {
     controls_handle.set_child(Some(&controls_pill));
     controls_handle.set_halign(gtk4::Align::End);
     controls_handle.set_valign(gtk4::Align::Start);
-    controls_handle.set_margin_top(8);
+    controls_handle.set_margin_top(6);
     controls_handle.set_margin_end(8);
     overlay.add_overlay(&controls_handle);
 
@@ -405,8 +413,9 @@ pub fn build_ui(app: &Application) {
     if let Some(display) = gdk::Display::default() {
         let provider = gtk4::CssProvider::new();
         provider.load_from_data(
-            "window.termora-window, window.termora-window.background { border-radius: 12px; } \
-             .termora-surface { border-radius: 12px; } \
+            "window.termora-window, window.termora-window.background { border-radius: 12px; background-color: rgb(18,18,23); } \
+             .termora-top-inset { background-color: rgb(18,18,23); } \
+             .termora-surface { border-radius: 0 0 12px 12px; } \
              .termora-dynamic-island { \
                 background-color: rgba(30, 30, 34, 0.92); \
                 border-radius: 999px; \
@@ -729,7 +738,7 @@ fn draw_terminal(
     metrics: &Rc<RefCell<CellMetrics>>,
     selection: &Rc<RefCell<Selection>>,
 ) {
-    rounded_rect(cr, 0.0, 0.0, width as f64, height as f64, 12.0);
+    rounded_rect_bottom(cr, 0.0, 0.0, width as f64, height as f64, 12.0);
     cr.clip();
     cr.set_source_rgb(0.07, 0.07, 0.09);
     cr.rectangle(0.0, 0.0, width as f64, height as f64);
@@ -801,7 +810,7 @@ fn draw_terminal(
     let _ = (cols, width, height);
 }
 
-fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+fn rounded_rect_bottom(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
     if r <= 0.0 {
         cr.rectangle(x, y, w, h);
@@ -809,10 +818,13 @@ fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f6
     }
     let pi = std::f64::consts::PI;
     cr.new_sub_path();
-    cr.arc(x + w - r, y + r, r, -pi / 2.0, 0.0);
+    cr.move_to(x, y);
+    cr.line_to(x + w, y);
+    cr.line_to(x + w, y + h - r);
     cr.arc(x + w - r, y + h - r, r, 0.0, pi / 2.0);
+    cr.line_to(x + r, y + h);
     cr.arc(x + r, y + h - r, r, pi / 2.0, pi);
-    cr.arc(x + r, y + r, r, pi, 3.0 * pi / 2.0);
+    cr.line_to(x, y);
     cr.close_path();
 }
 
