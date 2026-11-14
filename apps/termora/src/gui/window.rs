@@ -152,8 +152,13 @@ fn paths_from_uri_list_text(text: &str) -> Vec<String> {
                 Some(path.to_string_lossy().into_owned())
             } else if let Some(rest) = line.strip_prefix("file://") {
                 Some(percent_decode_uri_path(rest))
+            } else if let Some(rest) = line.strip_prefix("file:") {
+                Some(percent_decode_uri_path(rest))
+            } else if line.starts_with('/') {
+                // Some file managers provide plain absolute paths as text.
+                Some(line.to_string())
             } else {
-                line.strip_prefix("file:").map(percent_decode_uri_path)
+                None
             }
         })
         .collect()
