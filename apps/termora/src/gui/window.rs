@@ -439,12 +439,17 @@ pub fn build_ui(app: &Application) {
              .termora-overlay-root { background-color: transparent; } \
              .termora-surface-frame { \
                 background-color: @view_bg_color; \
+                background-image: none; \
                 border-radius: 12px; \
                 overflow: hidden; \
                 border: none; \
                 box-shadow: none; \
              } \
-             .termora-top-inset { background-color: @view_bg_color; } \
+             .termora-top-inset { \
+                background-color: @view_bg_color; \
+                background-image: none; \
+                opacity: 1; \
+             } \
              .termora-surface { background-color: transparent; } \
              .termora-dynamic-island { \
                 background: transparent; background-image: none; \
