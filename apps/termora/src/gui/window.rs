@@ -257,6 +257,65 @@ fn create_pane(
                     }
                     return glib::Propagation::Stop;
                 }
+                // Ctrl+Shift+R: toggle split orientation (horizontal <-> vertical).
+                if ch == 'R' || ch == 'r' {
+                    if let Ok(mut st) = split_for_key.try_borrow_mut() {
+                        if st.is_split {
+                            if let (Some(c1), Some(c2), Some(orient), Some(paned_child)) = (
+                                st.first_container.clone(),
+                                st.second_container.clone(),
+                                st.split_orientation,
+                                st.root_holder.first_child(),
+                            ) {
+                                if let Ok(old_paned) = paned_child.clone().downcast::<gtk4::Paned>()
+                                {
+                                    let new_orient = match orient {
+                                        Orientation::Horizontal => Orientation::Vertical,
+                                        _ => Orientation::Horizontal,
+                                    };
+                                    old_paned.set_start_child(None::<&gtk4::Widget>);
+                                    old_paned.set_end_child(None::<&gtk4::Widget>);
+                                    st.root_holder.remove(&paned_child);
+                                    let paned = gtk4::Paned::new(new_orient);
+                                    paned.set_hexpand(true);
+                                    paned.set_vexpand(true);
+                                    paned.set_wide_handle(true);
+                                    paned.set_start_child(Some(&c1));
+                                    paned.set_end_child(Some(&c2));
+                                    st.root_holder.append(&paned);
+                                    st.split_orientation = Some(new_orient);
+                                }
+                            }
+                        }
+                    }
+                    drawing_key.grab_focus();
+                    return glib::Propagation::Stop;
+                }
+                // Ctrl+Shift+S: swap split pane positions.
+                if ch == 'S' || ch == 's' {
+                    if let Ok(mut st) = split_for_key.try_borrow_mut() {
+                        if st.is_split {
+                            if let (Some(c1), Some(c2), Some(paned_child)) = (
+                                st.first_container.clone(),
+                                st.second_container.clone(),
+                                st.root_holder.first_child(),
+                            ) {
+                                if let Ok(paned) = paned_child.downcast::<gtk4::Paned>() {
+                                    paned.set_start_child(None::<&gtk4::Widget>);
+                                    paned.set_end_child(None::<&gtk4::Widget>);
+                                    paned.set_start_child(Some(&c2));
+                                    paned.set_end_child(Some(&c1));
+                                    let state = &mut *st;
+                                    state.first_container = Some(c2);
+                                    state.second_container = Some(c1);
+                                    std::mem::swap(&mut state.first_da, &mut state.second_da);
+                                }
+                            }
+                        }
+                    }
+                    drawing_key.grab_focus();
+                    return glib::Propagation::Stop;
+                }
                 // Ctrl+Shift+D: split vertically (side-by-side), once.
                 if ch == 'D' || ch == 'd' {
                     let already_split = split_for_key
