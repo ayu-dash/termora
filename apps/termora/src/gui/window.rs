@@ -345,10 +345,12 @@ pub fn build_ui(app: &Application) {
     top_spacer.set_size_request(-1, 32);
     top_spacer.add_css_class("termora-top-inset");
     let content_box = GtkBox::new(Orientation::Vertical, 0);
+    content_box.add_css_class("termora-surface-frame");
     content_box.append(&top_spacer);
     content_box.append(&drawing_area);
 
     let overlay = gtk4::Overlay::new();
+    overlay.add_css_class("termora-overlay-root");
     overlay.set_child(Some(&content_box));
 
     // "Dynamic island" style floating window controls at top-right.
@@ -413,26 +415,35 @@ pub fn build_ui(app: &Application) {
     if let Some(display) = gdk::Display::default() {
         let provider = gtk4::CssProvider::new();
         provider.load_from_data(
-            "window.termora-window, window.termora-window.background { border-radius: 12px; background-color: rgb(18,18,23); } \
-             .termora-top-inset { background-color: rgb(18,18,23); } \
-             .termora-surface { border-radius: 0 0 12px 12px; } \
+            "window.termora-window, window.termora-window.background { \
+                background-color: transparent; \
+             } \
+             .termora-overlay-root { background-color: transparent; } \
+             .termora-surface-frame { \
+                background-color: rgb(18, 18, 23); \
+                border-radius: 12px; \
+                overflow: hidden; \
+             } \
+             .termora-top-inset { background-color: transparent; } \
+             .termora-surface { background-color: transparent; } \
              .termora-dynamic-island { \
-                background-color: rgba(30, 30, 34, 0.92); \
+                background-color: rgba(40, 40, 44, 0.94); \
                 border-radius: 999px; \
-                padding: 2px 6px; \
+                padding: 3px 7px; \
                 margin: 0; \
-                border: none; \
-                box-shadow: 0 3px 12px rgba(0,0,0,0.30); \
+                border: 1px solid rgba(255, 255, 255, 0.06); \
+                box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28); \
              } \
              .termora-dynamic-island .island-btn { \
                 min-height: 18px; min-width: 18px; padding: 1px 3px; margin: 0; \
                 border-radius: 999px; border: none; box-shadow: none; \
                 background: transparent; background-image: none; outline: none; \
                 -gtk-icon-size: 12px; \
+                color: rgba(245, 245, 245, 0.92); \
              } \
-             .termora-dynamic-island .island-btn:hover { background-color: rgba(255,255,255,0.12); } \
-             .termora-dynamic-island .island-btn:active { background-color: rgba(255,255,255,0.18); } \
-             .termora-dynamic-island .island-btn.close:hover { background-color: rgba(220, 80, 80, 0.85); }",
+             .termora-dynamic-island .island-btn:hover { background-color: rgba(255,255,255,0.10); } \
+             .termora-dynamic-island .island-btn:active { background-color: rgba(255,255,255,0.16); } \
+             .termora-dynamic-island .island-btn.close:hover { background-color: rgba(232, 92, 92, 0.90); color: white; }",
         );
         gtk4::style_context_add_provider_for_display(
             &display,
@@ -739,8 +750,7 @@ fn draw_terminal(
     metrics: &Rc<RefCell<CellMetrics>>,
     selection: &Rc<RefCell<Selection>>,
 ) {
-    rounded_rect_bottom(cr, 0.0, 0.0, width as f64, height as f64, 12.0);
-    cr.clip();
+    // Terminal content is inside a unified rounded frame; fill the drawing area.
     cr.set_source_rgb(0.07, 0.07, 0.09);
     cr.rectangle(0.0, 0.0, width as f64, height as f64);
     let _ = cr.fill();
@@ -809,24 +819,6 @@ fn draw_terminal(
         }
     }
     let _ = (cols, width, height);
-}
-
-fn rounded_rect_bottom(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
-    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
-    if r <= 0.0 {
-        cr.rectangle(x, y, w, h);
-        return;
-    }
-    let pi = std::f64::consts::PI;
-    cr.new_sub_path();
-    cr.move_to(x, y);
-    cr.line_to(x + w, y);
-    cr.line_to(x + w, y + h - r);
-    cr.arc(x + w - r, y + h - r, r, 0.0, pi / 2.0);
-    cr.line_to(x + r, y + h);
-    cr.arc(x + r, y + h - r, r, pi / 2.0, pi);
-    cr.line_to(x, y);
-    cr.close_path();
 }
 
 fn keyval_to_bytes(keyval: gtk4::gdk::Key, modifier: gtk4::gdk::ModifierType) -> Vec<u8> {
