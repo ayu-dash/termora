@@ -256,6 +256,22 @@ impl TerminalEngine {
         Some(if c == '\0' { ' ' } else { c })
     }
 
+    /// Full text of an absolute grid line (including history). Returns None if out of bounds.
+    pub fn grid_line_text(&self, grid_line: i32) -> Option<String> {
+        let history = self.term.grid().history_size() as i32;
+        let bottom = self.size.rows as i32 - 1;
+        if grid_line < -history || grid_line > bottom {
+            return None;
+        }
+        let line = Line(grid_line);
+        let mut s = String::with_capacity(self.size.cols);
+        for col in 0..self.size.cols {
+            let c = self.term.grid()[line][Column(col)].c;
+            s.push(if c == '\0' { ' ' } else { c });
+        }
+        Some(s)
+    }
+
     /// OSC 8 hyperlink URI at a viewport cell, if any.
     pub fn hyperlink_at_viewport(&self, viewport_row: usize, col: usize) -> Option<String> {
         if viewport_row >= self.size.rows || col >= self.size.cols {

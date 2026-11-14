@@ -49,6 +49,10 @@ impl TerminalSession {
         self.exit_status.as_deref()
     }
 
+    pub fn child_process_id(&self) -> Option<u32> {
+        self.pty.process_id()
+    }
+
     pub fn write(&mut self, bytes: &[u8]) -> Result<()> {
         if self.state != SessionState::Running {
             return Ok(());

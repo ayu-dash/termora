@@ -512,7 +512,7 @@ fn create_pane(
                     }
                     return glib::Propagation::Stop;
                 }
-                // Ctrl+Shift+C: copy selection if present.
+                // Ctrl+Shift+C: copy selection if present (clipboard + primary selection, best-effort).
                 if ch == 'C' || ch == 'c' {
                     let text = {
                         let sel = selection_key.borrow();
@@ -522,6 +522,7 @@ fn create_pane(
                     if let Some(text) = text {
                         if let Some(display) = gdk::Display::default() {
                             display.clipboard().set_text(&text);
+                            display.primary_clipboard().set_text(&text);
                         }
                         return glib::Propagation::Stop;
                     }
@@ -851,7 +852,7 @@ fn create_pane(
                 let y = sy + off_y;
                 if let Ok(sess) = session_drag_end.try_borrow() {
                     if let Some(target) = detect_link_target_at(&sess, x, y, &metrics_drag_end) {
-                        open_uri_or_path(&target);
+                        open_uri_or_path(&target, session_cwd(&sess).as_deref());
                     }
                 }
             }
@@ -860,7 +861,18 @@ fn create_pane(
         if let Ok(mut sel) = selection_drag_end.try_borrow_mut() {
             let was_active = sel.active;
             sel.active = false;
-            if click_without_drag || (was_active && sel.anchor == sel.end) {
+            let clear = click_without_drag || (was_active && sel.anchor == sel.end);
+            if !clear && sel.normalized().is_some() {
+                // Set primary selection on finalized selection (best-effort, X11/Wayland where supported).
+                if let (Ok(sess), Some(display)) =
+                    (session_drag_end.try_borrow(), gdk::Display::default())
+                {
+                    if let Some(text) = selected_text(&sess, &sel) {
+                        display.primary_clipboard().set_text(&text);
+                    }
+                }
+            }
+            if clear {
                 sel.clear();
             }
         }
@@ -876,16 +888,37 @@ fn create_pane(
     });
     drawing_area.add_controller(drag_gesture);
 
-    // Track pointer position for accurate mouse reporting (e.g. wheel events).
+    // Track pointer position for accurate mouse reporting and hyperlink hover feedback.
     let last_pointer: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
     let motion_controller = gtk4::EventControllerMotion::new();
     let last_pointer_motion = last_pointer.clone();
+    let session_motion = session_rc.clone();
+    let metrics_motion = metrics.clone();
+    let drawing_motion = drawing_area.clone();
     motion_controller.connect_motion(move |_ctrl, x, y| {
         last_pointer_motion.set(Some((x, y)));
+        // Hover cursor/tooltip for links (best-effort).
+        if let Ok(sess) = session_motion.try_borrow() {
+            if let Some(target) = detect_link_target_at(&sess, x, y, &metrics_motion) {
+                drawing_motion.set_cursor_from_name(Some("pointer"));
+                let tip = if target.len() > 120 {
+                    format!("{}…", &target[..120])
+                } else {
+                    target
+                };
+                drawing_motion.set_tooltip_text(Some(&tip));
+                return;
+            }
+        }
+        drawing_motion.set_cursor(None);
+        drawing_motion.set_tooltip_text(None);
     });
     let last_pointer_leave = last_pointer.clone();
+    let drawing_leave = drawing_area.clone();
     motion_controller.connect_leave(move |_ctrl| {
         last_pointer_leave.set(None);
+        drawing_leave.set_cursor(None);
+        drawing_leave.set_tooltip_text(None);
     });
     drawing_area.add_controller(motion_controller);
 
@@ -1733,6 +1766,7 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
     let (cols, rows) = (cols_u16 as usize, rows_u16 as usize);
     let (cursor_line, cursor_col) = s.engine.cursor();
     let display_offset = s.engine.display_offset();
+    let history_size = s.engine.history_size();
     let sel = ctx.selection.borrow();
     let default_bg = Rgb::from(ctx.palette.background);
     let viewport = s.engine.render_viewport(ctx.palette);
@@ -1913,6 +1947,28 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
         cr.rectangle(x, y, m_w.max(2.0), m_h.max(2.0));
         let _ = cr.stroke();
     }
+
+    // Simple scroll position indicator when scrollback/history is available.
+    if history_size > 0 {
+        let total = history_size + rows;
+        let view_h = height as f64 - 8.0;
+        if view_h > 20.0 && total > rows {
+            let track_x = width as f64 - 6.0;
+            let track_y = 4.0;
+            let track_h = view_h;
+            let thumb_h = ((rows as f64 / total as f64) * track_h).clamp(18.0, track_h);
+            let max_off = history_size as f64;
+            let off_from_bottom = display_offset as f64;
+            let top_ratio = ((max_off - off_from_bottom) / max_off).clamp(0.0, 1.0);
+            let thumb_y = track_y + top_ratio * (track_h - thumb_h);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.12);
+            cr.rectangle(track_x, track_y, 3.0, track_h);
+            let _ = cr.fill();
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.35);
+            cr.rectangle(track_x, thumb_y, 3.0, thumb_h);
+            let _ = cr.fill();
+        }
+    }
     let _ = (width, height);
 }
 
@@ -1939,39 +1995,117 @@ fn rounded_rect_bottom(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64
     cr.close_path();
 }
 
-fn open_uri_or_path(target: &str) {
+fn is_safe_open_uri(uri: &str) -> bool {
+    let lower = uri.to_ascii_lowercase();
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("file://")
+        || lower.starts_with("mailto:")
+}
+
+fn resolve_path_candidate(
+    path_part: &str,
+    cwd: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    if path_part.is_empty() {
+        return None;
+    }
+    let p = if let Some(rest) = path_part.strip_prefix("~/") {
+        dirs::home_dir()?.join(rest)
+    } else {
+        let pb = std::path::PathBuf::from(path_part);
+        if pb.is_absolute() {
+            pb
+        } else {
+            cwd?.join(pb)
+        }
+    };
+    if p.exists() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+fn session_cwd(session: &TerminalSession) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        let pid = session.child_process_id()?;
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = session;
+        None
+    }
+}
+
+fn parse_path_line_col(token: &str) -> Option<(String, Option<u32>, Option<u32>)> {
+    let t = token.trim();
+    if t.is_empty() {
+        return None;
+    }
+    // path:line:col (common compiler/grep output). Keep path as first component.
+    let parts: Vec<&str> = t.split(':').collect();
+    match parts.as_slice() {
+        [p] if !p.is_empty() => Some(((*p).to_string(), None, None)),
+        [p, l] if !p.is_empty() => {
+            if let Ok(line) = l.parse::<u32>() {
+                Some(((*p).to_string(), Some(line), None))
+            } else {
+                Some((t.to_string(), None, None))
+            }
+        }
+        [p, l, c, ..] if !p.is_empty() => {
+            let line = l.parse::<u32>().ok();
+            let col = c.parse::<u32>().ok();
+            Some(((*p).to_string(), line, col))
+        }
+        _ => None,
+    }
+}
+
+fn open_uri_or_path(target: &str, cwd: Option<&std::path::Path>) {
     let target = target.trim();
     if target.is_empty() {
         return;
     }
-    let uri = if target.starts_with("http://")
+
+    // Direct URI
+    if target.starts_with("http://")
         || target.starts_with("https://")
         || target.starts_with("file://")
         || target.starts_with("mailto:")
     {
-        target.to_string()
-    } else if target.starts_with('/') || target.starts_with("~/") {
-        let path = if let Some(rest) = target.strip_prefix("~/") {
-            if let Some(home) = dirs::home_dir() {
-                home.join(rest)
-            } else {
-                std::path::PathBuf::from(target)
-            }
-        } else {
-            std::path::PathBuf::from(target)
-        };
-        if path.exists() {
-            match glib::filename_to_uri(&path, None) {
-                Ok(u) => u.to_string(),
-                Err(_) => format!("file://{}", path.to_string_lossy()),
-            }
-        } else {
+        if !is_safe_open_uri(target) {
             return;
         }
-    } else {
+        gtk4::show_uri(None::<&gtk4::Window>, target, gdk::CURRENT_TIME);
+        return;
+    }
+
+    // Path or path:line:col
+    let Some((path_part, _line, _col)) = parse_path_line_col(target) else {
         return;
     };
-    gtk4::show_uri(None::<&gtk4::Window>, &uri, gdk::CURRENT_TIME);
+    let Some(resolved) = resolve_path_candidate(&path_part, cwd) else {
+        return;
+    };
+    let resolved = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+    if let Ok(uri) = glib::filename_to_uri(&resolved, None) {
+        if is_safe_open_uri(uri.as_str()) {
+            gtk4::show_uri(None::<&gtk4::Window>, uri.as_str(), gdk::CURRENT_TIME);
+        }
+    }
+}
+
+fn cleaned_token(token: &str) -> &str {
+    token.trim_matches(|c: char| {
+        matches!(
+            c,
+            '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';' | '`' | '.'
+        )
+    })
 }
 
 fn detect_link_target_at(
@@ -1998,63 +2132,61 @@ fn detect_link_target_at(
 
     // Prefer explicit OSC 8 hyperlink.
     if let Some(uri) = session.engine.hyperlink_at_viewport(viewport_row, col) {
-        if !uri.is_empty() {
+        if !uri.is_empty() && is_safe_open_uri(&uri) {
             return Some(uri);
         }
     }
 
-    // Heuristic: detect URL or path-like token around click in viewport line.
     let line = session.engine.viewport_line_text(viewport_row)?;
     if line.trim().is_empty() {
         return None;
     }
-    // Try to find a token containing common URL/path patterns.
-    for token in line.split_whitespace() {
-        let cleaned = token.trim_matches(|c: char| {
-            matches!(
-                c,
-                '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';'
-            )
-        });
-        if cleaned.is_empty() {
+    let cwd = session_cwd(session);
+
+    // Build candidate tokens, preferring token under/near click column.
+    let mut candidates: Vec<String> = Vec::new();
+    let mut picked: Option<String> = None;
+    let mut search_from = 0usize;
+    for tok in line.split_whitespace() {
+        let clean = cleaned_token(tok);
+        if clean.is_empty() {
             continue;
         }
-        if cleaned.starts_with("http://")
-            || cleaned.starts_with("https://")
-            || cleaned.starts_with("file://")
+        if let Some(found) = line[search_from..].find(tok) {
+            let abs = search_from + found;
+            let start_char = line[..abs].chars().count();
+            let end_char = start_char + tok.chars().count().saturating_sub(1);
+            if col >= start_char && col <= end_char + 1 {
+                picked = Some(clean.to_string());
+            }
+            search_from = abs + tok.len();
+        }
+        candidates.push(clean.to_string());
+    }
+    if let Some(p) = picked {
+        if !candidates.first().is_some_and(|c| c == &p) {
+            candidates.insert(0, p);
+        }
+    }
+
+    for cand in candidates {
+        if cand.starts_with("http://")
+            || cand.starts_with("https://")
+            || cand.starts_with("file://")
+            || cand.starts_with("mailto:")
         {
-            // Prefer token if cursor is within its approximate span; fallback to first URL.
-            if line.contains(cleaned) {
-                return Some(cleaned.to_string());
+            if is_safe_open_uri(&cand) {
+                return Some(cand);
             }
-        }
-    }
-    // path:line(:col)? or absolute path token heuristic
-    for token in line.split_whitespace() {
-        let cleaned = token.trim_matches(|c: char| {
-            matches!(
-                c,
-                '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';'
-            )
-        });
-        if cleaned.is_empty() {
             continue;
         }
-        let path_part = cleaned.split(':').next().unwrap_or(cleaned).trim();
-        if path_part.starts_with('/') || path_part.starts_with("~/") {
-            let p = if let Some(rest) = path_part.strip_prefix("~/") {
-                dirs::home_dir()
-                    .map(|h| h.join(rest))
-                    .unwrap_or_else(|| std::path::PathBuf::from(path_part))
-            } else {
-                std::path::PathBuf::from(path_part)
-            };
-            if p.exists() {
-                return Some(path_part.to_string());
+        if let Some((path_part, _, _)) = parse_path_line_col(&cand) {
+            // Accept relative paths only when resolvable via session cwd.
+            if resolve_path_candidate(&path_part, cwd.as_deref()).is_some() {
+                return Some(cand);
             }
         }
     }
-    let _ = col;
     None
 }
 
