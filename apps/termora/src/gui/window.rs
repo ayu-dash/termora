@@ -176,12 +176,18 @@ pub fn build_ui(app: &Application) {
     // Selection drag. If drag starts inside an existing selection, keep it so DragSource can drag it out.
     let drag_gesture = GestureDrag::new();
     drag_gesture.set_button(gdk::BUTTON_PRIMARY);
+    let drag_last_pos: Rc<RefCell<Option<(f64, f64)>>> = Rc::new(RefCell::new(None));
+    let drag_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+
     let selection_drag_begin = selection_rc.clone();
     let metrics_drag_begin = metrics.clone();
     let session_drag_begin = session_rc.clone();
     let drawing_drag_begin = drawing_area.clone();
+    let drag_last_begin = drag_last_pos.clone();
+    let drag_timer_begin = drag_timer.clone();
     drag_gesture.connect_drag_begin(move |_gesture, x, y| {
         let pos = point_to_cell(x, y, &metrics_drag_begin, &session_drag_begin);
+        let mut started_selection = false;
         if let Ok(mut sel) = selection_drag_begin.try_borrow_mut() {
             let inside_existing = pos
                 .zip(sel.normalized())
@@ -193,33 +199,117 @@ pub fn build_ui(app: &Application) {
                 sel.anchor = pos;
                 sel.end = pos;
                 sel.active = true;
+                started_selection = true;
+            }
+        }
+        if let Ok(mut lp) = drag_last_begin.try_borrow_mut() {
+            *lp = Some((x, y));
+        }
+        // Auto-scroll while drag-selecting beyond viewport edges.
+        if started_selection {
+            if let Ok(mut t) = drag_timer_begin.try_borrow_mut() {
+                if t.is_none() {
+                    let selection_t = selection_drag_begin.clone();
+                    let metrics_t = metrics_drag_begin.clone();
+                    let session_t = session_drag_begin.clone();
+                    let drawing_t = drawing_drag_begin.clone();
+                    let drag_last_t = drag_last_begin.clone();
+                    let drag_timer_t = drag_timer_begin.clone();
+                    let id = glib::timeout_add_local(Duration::from_millis(30), move || {
+                        let active = selection_t.try_borrow().map(|s| s.active).unwrap_or(false);
+                        if !active {
+                            if let Ok(mut t) = drag_timer_t.try_borrow_mut() {
+                                *t = None;
+                            }
+                            return ControlFlow::Break;
+                        }
+                        let (x, y) = match drag_last_t.try_borrow() {
+                            Ok(lp) => match *lp {
+                                Some(p) => p,
+                                None => return ControlFlow::Continue,
+                            },
+                            Err(_) => return ControlFlow::Continue,
+                        };
+                        let h = drawing_t.height() as f64;
+                        let step = if y < 0.0 {
+                            ((-y) / 18.0).ceil().clamp(1.0, 12.0) as usize
+                        } else if y > h {
+                            ((y - h) / 18.0).ceil().clamp(1.0, 12.0) as usize
+                        } else {
+                            0
+                        };
+                        if step > 0 {
+                            if let Ok(mut sess) = session_t.try_borrow_mut() {
+                                if y < 0.0 {
+                                    sess.engine.scroll_display_up(step);
+                                } else {
+                                    sess.engine.scroll_display_down(step);
+                                }
+                            }
+                            // Extend selection end to the edge row in the (now shifted) viewport.
+                            let edge_y = if y < 0.0 { 0.0 } else { (h - 1.0).max(0.0) };
+                            let pos = point_to_cell(x, edge_y, &metrics_t, &session_t);
+                            if let Ok(mut sel) = selection_t.try_borrow_mut() {
+                                if sel.active {
+                                    sel.end = pos;
+                                }
+                            }
+                            drawing_t.queue_draw();
+                        }
+                        ControlFlow::Continue
+                    });
+                    *t = Some(id);
+                }
             }
         }
         drawing_drag_begin.grab_focus();
         drawing_drag_begin.queue_draw();
     });
+
     let selection_drag_update = selection_rc.clone();
     let metrics_drag_update = metrics.clone();
     let session_drag_update = session_rc.clone();
     let drawing_drag_update = drawing_area.clone();
+    let drag_last_update = drag_last_pos.clone();
     drag_gesture.connect_drag_update(move |gesture, off_x, off_y| {
         if let Some((sx, sy)) = gesture.start_point() {
-            let pos = point_to_cell(
-                sx + off_x,
-                sy + off_y,
-                &metrics_drag_update,
-                &session_drag_update,
-            );
+            let x = sx + off_x;
+            let y = sy + off_y;
+            if let Ok(mut lp) = drag_last_update.try_borrow_mut() {
+                *lp = Some((x, y));
+            }
+            let pos = point_to_cell(x, y, &metrics_drag_update, &session_drag_update);
             if let Ok(mut sel) = selection_drag_update.try_borrow_mut() {
                 if sel.active {
                     sel.end = pos;
                 }
             }
+            // Immediate step when dragging beyond edges (in addition to periodic timer).
+            let h = drawing_drag_update.height() as f64;
+            if y < 0.0 || y > h {
+                if let Ok(mut sess) = session_drag_update.try_borrow_mut() {
+                    if y < 0.0 {
+                        sess.engine.scroll_display_up(1);
+                    } else {
+                        sess.engine.scroll_display_down(1);
+                    }
+                }
+                let edge_y = if y < 0.0 { 0.0 } else { (h - 1.0).max(0.0) };
+                let pos = point_to_cell(x, edge_y, &metrics_drag_update, &session_drag_update);
+                if let Ok(mut sel) = selection_drag_update.try_borrow_mut() {
+                    if sel.active {
+                        sel.end = pos;
+                    }
+                }
+            }
             drawing_drag_update.queue_draw();
         }
     });
+
     let selection_drag_end = selection_rc.clone();
     let drawing_drag_end = drawing_area.clone();
+    let drag_last_end = drag_last_pos.clone();
+    let drag_timer_end = drag_timer.clone();
     drag_gesture.connect_drag_end(move |_gesture, _off_x, _off_y| {
         if let Ok(mut sel) = selection_drag_end.try_borrow_mut() {
             let was_active = sel.active;
@@ -227,6 +317,14 @@ pub fn build_ui(app: &Application) {
             // Clear empty selection (click without drag) when creating a new selection.
             if was_active && sel.anchor == sel.end {
                 sel.clear();
+            }
+        }
+        if let Ok(mut lp) = drag_last_end.try_borrow_mut() {
+            *lp = None;
+        }
+        if let Ok(mut t) = drag_timer_end.try_borrow_mut() {
+            if let Some(id) = t.take() {
+                id.remove();
             }
         }
         drawing_drag_end.queue_draw();
