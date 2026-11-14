@@ -9,8 +9,8 @@ This directory records significant, hard-to-reverse technical decisions for Term
 - ADR-004: I/O and concurrency model — **Needs evaluation** (`ADR-004-io-concurrency.md`)
 - ADR-005: Rendering strategy — **Needs evaluation** (`ADR-005-rendering-strategy.md`)
 - ADR-006: Terminfo/capability (`TERM`, `COLORTERM`) strategy — **Needs evaluation** (`ADR-006-terminfo-capability-policy.md`)
-- ADR-007: First graphics protocol — **Deferred**
-- ADR-008: IPC requirements and permission model — **Deferred**
+- ADR-007: First graphics protocol — **Deferred** (`ADR-007-graphics-protocol.md`)
+- ADR-008: IPC requirements and permission model — **Deferred** (`ADR-008-ipc-integration.md`)
 - ADR-009: Git workflow model (trunk-based vs simplified Gitflow) — **Accepted** (`ADR-009-git-workflow-model.md`)
 
 ## Template
