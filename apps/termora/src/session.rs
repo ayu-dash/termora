@@ -63,13 +63,53 @@ impl TerminalSession {
         self.pty.resize(cols, rows)
     }
 
-    /// Drain available PTY output and update terminal state. Non-blocking except short recv timeout.
+    /// Drain available PTY output and update terminal state.
+    /// Always drains immediately available output; if `timeout` is non-zero, may wait for more.
     pub fn poll(&mut self, timeout: Duration) -> Result<()> {
         if self.state != SessionState::Running {
+            // Still allow draining any buffered output after exit if needed in future.
             return Ok(());
         }
-        let deadline = Instant::now() + timeout;
+
+        // Drain all currently available output first.
         loop {
+            match self.rx.try_recv() {
+                Ok(PtyOutput::Data(data)) => {
+                    self.engine.process_bytes(&data);
+                }
+                Ok(PtyOutput::Eof) => {
+                    while let Ok(PtyOutput::Data(data)) = self.rx.try_recv() {
+                        self.engine.process_bytes(&data);
+                    }
+                    self.check_exit()?;
+                    break;
+                }
+                Ok(PtyOutput::ReadError(e)) => {
+                    self.state = SessionState::Failed;
+                    self.exit_status = Some(format!("pty read error: {e}"));
+                    self.check_exit().ok();
+                    return Ok(());
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.check_exit()?;
+                    if self.state == SessionState::Running {
+                        self.state = SessionState::Exited;
+                    }
+                    return Ok(());
+                }
+            }
+        }
+
+        if timeout.is_zero() {
+            if self.state == SessionState::Running {
+                self.check_exit()?;
+            }
+            return Ok(());
+        }
+
+        let deadline = Instant::now() + timeout;
+        while self.state == SessionState::Running {
             let now = Instant::now();
             if now >= deadline {
                 break;
@@ -81,16 +121,16 @@ impl TerminalSession {
             {
                 Ok(PtyOutput::Data(data)) => {
                     self.engine.process_bytes(&data);
+                    // Drain any burst that arrived.
+                    while let Ok(PtyOutput::Data(more)) = self.rx.try_recv() {
+                        self.engine.process_bytes(&more);
+                    }
                 }
                 Ok(PtyOutput::Eof) => {
-                    // Drain any pending data quickly, then mark for exit check.
                     while let Ok(PtyOutput::Data(data)) = self.rx.try_recv() {
                         self.engine.process_bytes(&data);
                     }
                     self.check_exit()?;
-                    if self.state == SessionState::Running {
-                        // EOF seen but process state not yet observed; keep running until waitable.
-                    }
                     break;
                 }
                 Ok(PtyOutput::ReadError(e)) => {
@@ -99,11 +139,7 @@ impl TerminalSession {
                     break;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    // Periodically check process status.
                     self.check_exit()?;
-                    if self.state != SessionState::Running {
-                        break;
-                    }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     self.check_exit()?;
@@ -114,7 +150,7 @@ impl TerminalSession {
                 }
             }
         }
-        // Final exit check.
+
         if self.state == SessionState::Running {
             self.check_exit()?;
         }
