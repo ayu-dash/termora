@@ -71,6 +71,14 @@ struct CellMetrics {
     line_height: f64,
 }
 
+#[derive(Clone, Copy)]
+struct ThemeColors {
+    bg: (f64, f64, f64),
+    fg: (f64, f64, f64),
+    cursor: (f64, f64, f64, f64),
+    selection: (f64, f64, f64, f64),
+}
+
 pub fn build_ui(app: &Application) {
     let app_cfg = AppConfig::load_default_path().unwrap_or_default();
     let session_cfg = SessionConfig::from_app_config(&app_cfg);
@@ -99,7 +107,8 @@ pub fn build_ui(app: &Application) {
     let metrics_draw = metrics.clone();
     let session_draw = session_rc.clone();
     let selection_draw = selection_rc.clone();
-    drawing_area.set_draw_func(move |_area, cr, width, height| {
+    drawing_area.set_draw_func(move |area, cr, width, height| {
+        let theme = theme_colors_for(area);
         draw_terminal(
             cr,
             width,
@@ -107,6 +116,7 @@ pub fn build_ui(app: &Application) {
             &session_draw,
             &metrics_draw,
             &selection_draw,
+            theme,
         );
     });
 
@@ -425,7 +435,7 @@ pub fn build_ui(app: &Application) {
              } \
              .termora-overlay-root { background-color: transparent; } \
              .termora-surface-frame { \
-                background-color: rgb(18, 18, 23); \
+                background-color: @view_bg_color; \
                 border-radius: 12px; \
                 overflow: hidden; \
              } \
@@ -758,11 +768,12 @@ fn draw_terminal(
     session: &Rc<RefCell<TerminalSession>>,
     metrics: &Rc<RefCell<CellMetrics>>,
     selection: &Rc<RefCell<Selection>>,
+    theme: ThemeColors,
 ) {
     // Clip to bottom-rounded corners to match the window frame.
     rounded_rect_bottom(cr, 0.0, 0.0, width as f64, height as f64, 12.0);
     cr.clip();
-    cr.set_source_rgb(0.07, 0.07, 0.09);
+    cr.set_source_rgb(theme.bg.0, theme.bg.1, theme.bg.2);
     cr.rectangle(0.0, 0.0, width as f64, height as f64);
     let _ = cr.fill();
 
@@ -802,7 +813,12 @@ fn draw_terminal(
                 if sel.contains(r as i32, c as i32) {
                     let x = CONTENT_PADDING_X + c as f64 * m_w;
                     let y = r as f64 * m_h;
-                    cr.set_source_rgba(0.25, 0.45, 0.75, 0.45);
+                    cr.set_source_rgba(
+                        theme.selection.0,
+                        theme.selection.1,
+                        theme.selection.2,
+                        theme.selection.3,
+                    );
                     cr.rectangle(x, y, m_w, m_h);
                     let _ = cr.fill();
                 }
@@ -812,7 +828,7 @@ fn draw_terminal(
         if !line.is_empty() {
             layout.set_text(&line);
             let y = r as f64 * m_h;
-            cr.set_source_rgb(0.92, 0.92, 0.92);
+            cr.set_source_rgb(theme.fg.0, theme.fg.1, theme.fg.2);
             cr.move_to(CONTENT_PADDING_X, y);
             pangocairo::functions::show_layout(cr, &layout);
         }
@@ -824,12 +840,47 @@ fn draw_terminal(
         if cur_line >= 0 && (cur_line as usize) < rows as usize && cur_col < cols as usize {
             let x = CONTENT_PADDING_X + cur_col as f64 * m_w;
             let y = cur_line as f64 * m_h;
-            cr.set_source_rgba(0.9, 0.9, 0.9, 0.7);
+            cr.set_source_rgba(
+                theme.cursor.0,
+                theme.cursor.1,
+                theme.cursor.2,
+                theme.cursor.3,
+            );
             cr.rectangle(x, y, m_w.max(2.0), m_h.max(2.0));
             let _ = cr.stroke();
         }
     }
     let _ = (cols, width, height);
+}
+
+fn theme_colors_for(widget: &DrawingArea) -> ThemeColors {
+    let sc = widget.style_context();
+    let fg = sc.color();
+    let bg = sc
+        .lookup_color("view_bg_color")
+        .or_else(|| sc.lookup_color("window_bg_color"))
+        .or_else(|| sc.lookup_color("theme_bg_color"))
+        .unwrap_or_else(|| {
+            if fg.red() + fg.green() + fg.blue() > 1.5 {
+                gdk::RGBA::new(0.1, 0.1, 0.12, 1.0)
+            } else {
+                gdk::RGBA::new(0.98, 0.98, 0.98, 1.0)
+            }
+        });
+
+    let is_light_bg = (0.299 * bg.red() + 0.587 * bg.green() + 0.114 * bg.blue()) > 0.6;
+    let (sel_r, sel_g, sel_b, sel_a) = if is_light_bg {
+        (0.20, 0.45, 0.85, 0.25)
+    } else {
+        (0.30, 0.55, 0.90, 0.35)
+    };
+
+    ThemeColors {
+        bg: (bg.red() as f64, bg.green() as f64, bg.blue() as f64),
+        fg: (fg.red() as f64, fg.green() as f64, fg.blue() as f64),
+        cursor: (fg.red() as f64, fg.green() as f64, fg.blue() as f64, 0.75),
+        selection: (sel_r, sel_g, sel_b, sel_a),
+    }
 }
 
 fn rounded_rect_bottom(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
