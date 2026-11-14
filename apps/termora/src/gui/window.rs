@@ -553,7 +553,11 @@ fn create_pane(
             }
         }
 
-        let bytes = keyval_to_bytes(keyval, modifier);
+        let (app_cursor, app_keypad) = session_key
+            .try_borrow()
+            .map(|s| (s.engine.application_cursor(), s.engine.application_keypad()))
+            .unwrap_or((false, false));
+        let bytes = keyval_to_bytes(keyval, modifier, app_cursor, app_keypad);
         if bytes.is_empty() {
             return glib::Propagation::Proceed;
         }
@@ -1837,14 +1841,20 @@ fn encode_mouse_event(
     }
 }
 
-fn keyval_to_bytes(keyval: gtk4::gdk::Key, modifier: gtk4::gdk::ModifierType) -> Vec<u8> {
+fn keyval_to_bytes(
+    keyval: gtk4::gdk::Key,
+    modifier: gtk4::gdk::ModifierType,
+    app_cursor: bool,
+    app_keypad: bool,
+) -> Vec<u8> {
     use gtk4::gdk::Key;
     let ctrl = modifier.contains(gtk4::gdk::ModifierType::CONTROL_MASK);
     let alt = modifier.contains(gtk4::gdk::ModifierType::ALT_MASK);
+    let shift = modifier.contains(gtk4::gdk::ModifierType::SHIFT_MASK);
 
     if ctrl {
         if let Some(ch) = keyval.to_unicode() {
-            // Don't steal Ctrl+Shift+C/V here except handled above; general ctrl mapping:
+            // Ctrl+Shift+C/V handled earlier for local clipboard actions.
             let code = match ch {
                 '@' | ' ' => Some(0x00u8),
                 'a'..='z' => Some((ch as u8) - b'a' + 1),
@@ -1854,6 +1864,7 @@ fn keyval_to_bytes(keyval: gtk4::gdk::Key, modifier: gtk4::gdk::ModifierType) ->
                 ']' => Some(0x1d),
                 '^' => Some(0x1e),
                 '_' => Some(0x1f),
+                '?' => Some(0x7f),
                 _ => None,
             };
             if let Some(b) = code {
@@ -1863,20 +1874,153 @@ fn keyval_to_bytes(keyval: gtk4::gdk::Key, modifier: gtk4::gdk::ModifierType) ->
     }
 
     match keyval {
-        Key::Return | Key::KP_Enter => b"\r".to_vec(),
-        Key::Tab | Key::ISO_Left_Tab => b"\t".to_vec(),
-        Key::BackSpace => b"\x7f".to_vec(),
+        Key::Return => b"\r".to_vec(),
+        Key::KP_Enter => {
+            if app_keypad {
+                b"\x1bOM".to_vec()
+            } else {
+                b"\r".to_vec()
+            }
+        }
+        Key::ISO_Left_Tab => b"\x1b[Z".to_vec(),
+        Key::Tab => {
+            if shift {
+                b"\x1b[Z".to_vec()
+            } else {
+                b"\t".to_vec()
+            }
+        }
+        Key::BackSpace => {
+            if alt {
+                b"\x1b\x7f".to_vec()
+            } else {
+                b"\x7f".to_vec()
+            }
+        }
         Key::Escape => b"\x1b".to_vec(),
-        Key::Up => b"\x1b[A".to_vec(),
-        Key::Down => b"\x1b[B".to_vec(),
-        Key::Right => b"\x1b[C".to_vec(),
-        Key::Left => b"\x1b[D".to_vec(),
-        Key::Home => b"\x1b[H".to_vec(),
-        Key::End => b"\x1b[F".to_vec(),
+        Key::Up => {
+            if app_cursor {
+                b"\x1bOA".to_vec()
+            } else {
+                b"\x1b[A".to_vec()
+            }
+        }
+        Key::Down => {
+            if app_cursor {
+                b"\x1bOB".to_vec()
+            } else {
+                b"\x1b[B".to_vec()
+            }
+        }
+        Key::Right => {
+            if app_cursor {
+                b"\x1bOC".to_vec()
+            } else {
+                b"\x1b[C".to_vec()
+            }
+        }
+        Key::Left => {
+            if app_cursor {
+                b"\x1bOD".to_vec()
+            } else {
+                b"\x1b[D".to_vec()
+            }
+        }
+        Key::Home => {
+            if app_cursor {
+                b"\x1bOH".to_vec()
+            } else {
+                b"\x1b[H".to_vec()
+            }
+        }
+        Key::End => {
+            if app_cursor {
+                b"\x1bOF".to_vec()
+            } else {
+                b"\x1b[F".to_vec()
+            }
+        }
         Key::Page_Up => b"\x1b[5~".to_vec(),
         Key::Page_Down => b"\x1b[6~".to_vec(),
         Key::Insert => b"\x1b[2~".to_vec(),
         Key::Delete => b"\x1b[3~".to_vec(),
+        Key::KP_Up => {
+            if app_keypad {
+                b"\x1bOx".to_vec()
+            } else if app_cursor {
+                b"\x1bOA".to_vec()
+            } else {
+                b"\x1b[A".to_vec()
+            }
+        }
+        Key::KP_Down => {
+            if app_keypad {
+                b"\x1bOr".to_vec()
+            } else if app_cursor {
+                b"\x1bOB".to_vec()
+            } else {
+                b"\x1b[B".to_vec()
+            }
+        }
+        Key::KP_Right => {
+            if app_keypad {
+                b"\x1bOv".to_vec()
+            } else if app_cursor {
+                b"\x1bOC".to_vec()
+            } else {
+                b"\x1b[C".to_vec()
+            }
+        }
+        Key::KP_Left => {
+            if app_keypad {
+                b"\x1bOt".to_vec()
+            } else if app_cursor {
+                b"\x1bOD".to_vec()
+            } else {
+                b"\x1b[D".to_vec()
+            }
+        }
+        Key::KP_Home => {
+            if app_keypad {
+                b"\x1bOw".to_vec()
+            } else if app_cursor {
+                b"\x1bOH".to_vec()
+            } else {
+                b"\x1b[H".to_vec()
+            }
+        }
+        Key::KP_End => {
+            if app_keypad {
+                b"\x1bOq".to_vec()
+            } else if app_cursor {
+                b"\x1bOF".to_vec()
+            } else {
+                b"\x1b[F".to_vec()
+            }
+        }
+        Key::KP_Page_Up => b"\x1b[5~".to_vec(),
+        Key::KP_Page_Down => b"\x1b[6~".to_vec(),
+        Key::KP_Insert => b"\x1b[2~".to_vec(),
+        Key::KP_Delete => b"\x1b[3~".to_vec(),
+        Key::KP_Begin => {
+            if app_keypad {
+                b"\x1bOu".to_vec()
+            } else {
+                b"\x1b[E".to_vec()
+            }
+        }
+        Key::F1 => b"\x1bOP".to_vec(),
+        Key::F2 => b"\x1bOQ".to_vec(),
+        Key::F3 => b"\x1bOR".to_vec(),
+        Key::F4 => b"\x1bOS".to_vec(),
+        Key::F5 => b"\x1b[15~".to_vec(),
+        Key::F6 => b"\x1b[17~".to_vec(),
+        Key::F7 => b"\x1b[18~".to_vec(),
+        Key::F8 => b"\x1b[19~".to_vec(),
+        Key::F9 => b"\x1b[20~".to_vec(),
+        Key::F10 => b"\x1b[21~".to_vec(),
+        Key::F11 => b"\x1b[23~".to_vec(),
+        Key::F12 => b"\x1b[24~".to_vec(),
         _ => {
             if let Some(ch) = keyval.to_unicode() {
                 if !ch.is_control() {

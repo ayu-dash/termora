@@ -342,6 +342,18 @@ impl TerminalEngine {
                 | alacritty_terminal::term::TermMode::MOUSE_DRAG,
         )
     }
+
+    pub fn application_cursor(&self) -> bool {
+        self.term
+            .mode()
+            .contains(alacritty_terminal::term::TermMode::APP_CURSOR)
+    }
+
+    pub fn application_keypad(&self) -> bool {
+        self.term
+            .mode()
+            .contains(alacritty_terminal::term::TermMode::APP_KEYPAD)
+    }
 }
 
 #[cfg(test)]
