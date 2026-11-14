@@ -611,10 +611,16 @@ fn create_pane(
     pane_box.add_css_class("termora-pane");
     pane_box.append(&drawing_area);
 
-    // Visual focus indicator for split panes.
+    // Visual focus indicator for split panes (only when split).
     let pane_box_focus = pane_box.clone();
+    let split_for_focus = split_state.clone();
     drawing_area.connect_has_focus_notify(move |da| {
-        if da.has_focus() {
+        let show = da.has_focus()
+            && split_for_focus
+                .try_borrow()
+                .map(|s| s.is_split)
+                .unwrap_or(false);
+        if show {
             pane_box_focus.add_css_class("pane-focused");
         } else {
             pane_box_focus.remove_css_class("pane-focused");
