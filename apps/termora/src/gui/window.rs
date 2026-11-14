@@ -93,25 +93,30 @@ struct SplitState {
     is_split: bool,
 }
 
-fn find_descendant_drawing_area(widget: &gtk4::Widget) -> Option<DrawingArea> {
+fn find_descendant_drawing_area(widget: &gtk4::Widget, prefer_end: bool) -> Option<DrawingArea> {
     if let Ok(da) = widget.clone().downcast::<DrawingArea>() {
         return Some(da);
     }
     if let Ok(paned) = widget.clone().downcast::<gtk4::Paned>() {
-        if let Some(c) = paned.start_child() {
-            if let Some(da) = find_descendant_drawing_area(&c) {
+        let (first, second) = if prefer_end {
+            (paned.end_child(), paned.start_child())
+        } else {
+            (paned.start_child(), paned.end_child())
+        };
+        if let Some(c) = first {
+            if let Some(da) = find_descendant_drawing_area(&c, prefer_end) {
                 return Some(da);
             }
         }
-        if let Some(c) = paned.end_child() {
-            if let Some(da) = find_descendant_drawing_area(&c) {
+        if let Some(c) = second {
+            if let Some(da) = find_descendant_drawing_area(&c, prefer_end) {
                 return Some(da);
             }
         }
     } else if let Ok(b) = widget.clone().downcast::<gtk4::Box>() {
         let mut child = b.first_child();
         while let Some(c) = child {
-            if let Some(da) = find_descendant_drawing_area(&c) {
+            if let Some(da) = find_descendant_drawing_area(&c, prefer_end) {
                 return Some(da);
             }
             child = c.next_sibling();
@@ -121,43 +126,41 @@ fn find_descendant_drawing_area(widget: &gtk4::Widget) -> Option<DrawingArea> {
 }
 
 fn focus_pane_in_direction(_state: &SplitState, current: &DrawingArea, dir: &str) {
-    // Try to move focus within the immediate parent split of the focused pane.
-    let Some(leaf) = current.parent() else {
+    // Walk up the split tree to find an ancestor split oriented in the requested direction.
+    let Some(mut child) = current.parent().map(|w| w.upcast::<gtk4::Widget>()) else {
         return;
     };
-    let Some(parent) = leaf.parent() else {
-        return;
-    };
-    let Ok(paned) = parent.downcast::<gtk4::Paned>() else {
-        return;
-    };
-    let orient = paned.orientation();
-    let is_start = paned
-        .start_child()
-        .is_some_and(|c| c == leaf.clone().upcast::<gtk4::Widget>());
-    let is_end = paned
-        .end_child()
-        .is_some_and(|c| c == leaf.clone().upcast::<gtk4::Widget>());
-    if !is_start && !is_end {
-        return;
-    }
-    let target_child = match orient {
-        Orientation::Horizontal => match dir {
-            "left" if is_end => paned.start_child(),
-            "right" if is_start => paned.end_child(),
-            _ => None,
-        },
-        Orientation::Vertical => match dir {
-            "up" if is_end => paned.start_child(),
-            "down" if is_start => paned.end_child(),
-            _ => None,
-        },
-        _ => None,
-    };
-    if let Some(target) = target_child {
-        if let Some(da) = find_descendant_drawing_area(&target) {
-            da.grab_focus();
+    while let Some(parent) = child.parent() {
+        if let Ok(paned) = parent.clone().downcast::<gtk4::Paned>() {
+            let orient = paned.orientation();
+            let is_start = paned.start_child().is_some_and(|c| c == child);
+            let is_end = paned.end_child().is_some_and(|c| c == child);
+            let target_child = match orient {
+                Orientation::Horizontal => match dir {
+                    "left" if is_end => paned.start_child(),
+                    "right" if is_start => paned.end_child(),
+                    _ => None,
+                },
+                Orientation::Vertical => match dir {
+                    "up" if is_end => paned.start_child(),
+                    "down" if is_start => paned.end_child(),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(target) = target_child {
+                // Prefer the pane closest to the boundary crossed.
+                let prefer_end = matches!(dir, "left" | "up");
+                if let Some(da) = find_descendant_drawing_area(&target, prefer_end) {
+                    da.grab_focus();
+                }
+                return;
+            }
+            child = paned.upcast::<gtk4::Widget>();
+            continue;
         }
+        // Reached a non-paned container (e.g. root holder) without finding a match.
+        return;
     }
 }
 
@@ -294,7 +297,8 @@ fn create_pane(
                                             }
                                         }
                                     }
-                                    if let Some(da) = find_descendant_drawing_area(&sibling) {
+                                    if let Some(da) = find_descendant_drawing_area(&sibling, false)
+                                    {
                                         da.grab_focus();
                                     }
                                 }
