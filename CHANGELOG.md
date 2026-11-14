@@ -13,4 +13,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - ADR-001..ADR-009 records (drafts/decisions/evidence updates) and git workflow development guide.
 - `rust-toolchain.toml` and GitHub pull request template.
 - Phase 0 prototype spikes: `portable-pty` PTY spike and `alacritty_terminal` engine spike with recorded run evidence.
-- Early Phase 1 headless core in `apps/termora`: session config, PTY wrapper, terminal engine adapter, session coordinator, smoke run, and initial unit tests.
+- Phase 1 core foundation in `apps/termora`: config (TOML load/validate/defaults), PTY wrapper, terminal engine adapter (scrollback/title), session coordinator, session manager, input encoding, shell quoting, CLI (`--smoke`, `--cmd`, `--interactive`, `--print-default-config`, `--version`), unit/integration tests.
+
+### Known limitations
+- No GTK/native GUI window yet; ADR-001/005 GUI prototype/build blocked in environments without verified GTK4 dev packages and `pkg-config`.
+- Terminal capabilities, compatibility matrix, rendering, clipboard/DnD, IPC, and graphics protocols are incomplete or unverified.

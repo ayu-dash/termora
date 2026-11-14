@@ -2,9 +2,9 @@
 
 > *Forge your workflow. Expand your terminal.*
 
-**Status:** Early Phase 1 foundation — **pre-alpha, headless terminal core only (no GUI yet).**
+**Status:** Early Phase 1 foundation — **pre-alpha, functional headless/interactive terminal core (GUI window pending system dependencies).**
 
-Termora is a modern, modular Linux terminal emulator written in Rust. The repository currently includes an initial headless core (PTY + terminal engine adapter + session coordination) alongside architecture/planning artifacts; GTK desktop UI and full terminal UX are not implemented yet.
+Termora is a modern, modular Linux terminal emulator written in Rust. The repository currently includes a working headless core (PTY + terminal engine adapter + session coordination, scrollback, config, input/quoting helpers, session manager) and a Unix interactive host-terminal mode; GTK desktop UI and full graphical terminal UX are not implemented yet.
 
 ## Vision
 Build a correct, compatible, responsive, secure, and extensible Linux terminal emulator with native desktop integration, designed to stand on its own and (later) serve as a foundation for external integrations.
@@ -37,11 +37,15 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo check --workspace --all-features
 cargo test --workspace --all-features
-cargo run -p termora                      # headless core smoke test
-cargo run -p termora -- --cmd "echo hi"   # run a shell command via PTY/core session
+
+cargo run -p termora                        # headless core smoke test
+cargo run -p termora -- --cmd "echo hi"     # run a shell command via PTY/core session
+cargo run -p termora -- --interactive       # interactive shell in current terminal (Unix)
+cargo run -p termora -- --print-default-config
+cargo run -p termora -- --version
 ```
 
-> **Note:** this does not launch a GUI terminal window yet. GTK4/system dependencies and desktop integration will be documented and integrated as ADR-001/GUI work progresses (blocked in some environments pending verified packages).
+> **Note:** a native GTK terminal window is not launched yet. GUI work (ADR-001/005) is currently blocked in environments missing verified GTK4 development packages/`pkg-config`; the headless and interactive modes exercise the real PTY+engine+session core.
 
 ## Documentation
 - [DESIGN.md](DESIGN.md) — design and architecture baseline
