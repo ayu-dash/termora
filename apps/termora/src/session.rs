@@ -169,6 +169,21 @@ impl TerminalSession {
         Ok(())
     }
 
+    /// Request termination of the child process (best-effort).
+    pub fn terminate(&mut self) {
+        let _ = self.pty.kill();
+        // Reap if possible.
+        if let Ok(Some(status)) = self.pty.try_wait() {
+            self.exit_status = Some(format!("{status:?}"));
+        }
+        if self.state == SessionState::Running {
+            self.state = SessionState::Exited;
+            if self.exit_status.is_none() {
+                self.exit_status = Some("terminated".to_string());
+            }
+        }
+    }
+
     fn check_exit(&mut self) -> Result<()> {
         if let Some(status) = self.pty.try_wait()? {
             self.exit_status = Some(format!("{status:?}"));

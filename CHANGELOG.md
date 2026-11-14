@@ -20,6 +20,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Basic GUI shell split support, including nested splits: `Ctrl+Shift+D` (vertical/side-by-side) and `Ctrl+Shift+E` (horizontal/top-bottom), each pane running its own session, with focus navigation via `Ctrl+Shift+Arrow` or `Ctrl+Shift+H/J/K/L` (and click-to-focus, within the immediate split), close/collapse via `Ctrl+Shift+W`, toggle immediate split orientation via `Ctrl+Shift+R`, and swap immediate pane positions via `Ctrl+Shift+S`.
 - Top bar shows a dynamic title for the focused pane (terminal title when available, fallback "Termora").
 - Clipboard paste support in GUI (`Ctrl+Shift+V`) with bracketed-paste wrapping when the terminal enables bracketed paste mode.
+- Pane/session lifecycle improvements: stop pane polling and terminate child process when a split pane is closed, and show `[exited]`/`[failed]` status in the focused pane title when the session ends.
 
 ### Known limitations
 - GUI rendering is still basic (text-run rendering with limited shaping/underline-variant fidelity, wide/combining edge cases, and no damage-tracked/high-performance renderer yet); behavior needs manual validation across fonts, apps, and Wayland/X11.

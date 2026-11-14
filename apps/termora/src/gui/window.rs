@@ -88,9 +88,38 @@ struct Pane {
     drawing_area: DrawingArea,
 }
 
+#[derive(Clone)]
+struct PaneRuntime {
+    drawing_area: DrawingArea,
+    alive: Rc<std::cell::Cell<bool>>,
+    session: Rc<RefCell<TerminalSession>>,
+}
+
 struct SplitState {
     root_holder: gtk4::Box,
     is_split: bool,
+    runtimes: Vec<PaneRuntime>,
+}
+
+fn collect_descendant_drawing_areas(widget: &gtk4::Widget, out: &mut Vec<DrawingArea>) {
+    if let Ok(da) = widget.clone().downcast::<DrawingArea>() {
+        out.push(da);
+        return;
+    }
+    if let Ok(paned) = widget.clone().downcast::<gtk4::Paned>() {
+        if let Some(c) = paned.start_child() {
+            collect_descendant_drawing_areas(&c, out);
+        }
+        if let Some(c) = paned.end_child() {
+            collect_descendant_drawing_areas(&c, out);
+        }
+    } else if let Ok(b) = widget.clone().downcast::<gtk4::Box>() {
+        let mut child = b.first_child();
+        while let Some(c) = child {
+            collect_descendant_drawing_areas(&c, out);
+            child = c.next_sibling();
+        }
+    }
 }
 
 fn find_descendant_drawing_area(widget: &gtk4::Widget, prefer_end: bool) -> Option<DrawingArea> {
@@ -272,6 +301,25 @@ fn create_pane(
                                 if let Some(sibling) = sibling {
                                     paned.set_start_child(None::<&gtk4::Widget>);
                                     paned.set_end_child(None::<&gtk4::Widget>);
+                                    // Stop and terminate sessions in the closed subtree.
+                                    if let Ok(mut st) = split_for_key.try_borrow_mut() {
+                                        let mut closed_das: Vec<DrawingArea> = Vec::new();
+                                        collect_descendant_drawing_areas(
+                                            &leaf.clone().upcast(),
+                                            &mut closed_das,
+                                        );
+                                        st.runtimes.retain(|rt| {
+                                            if closed_das.iter().any(|d| d == &rt.drawing_area) {
+                                                rt.alive.set(false);
+                                                if let Ok(mut sess) = rt.session.try_borrow_mut() {
+                                                    sess.terminate();
+                                                }
+                                                false
+                                            } else {
+                                                true
+                                            }
+                                        });
+                                    }
                                     if let Some(grandparent) = paned.parent() {
                                         if let Ok(gp_paned) =
                                             grandparent.clone().downcast::<gtk4::Paned>()
@@ -702,7 +750,12 @@ fn create_pane(
     let session_poll = session_rc.clone();
     let title_poll = title_label.clone();
     let last_title: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+    let alive = Rc::new(std::cell::Cell::new(true));
+    let alive_poll = alive.clone();
     glib::timeout_add_local(Duration::from_millis(16), move || {
+        if !alive_poll.get() {
+            return ControlFlow::Break;
+        }
         if let Ok(mut s) = session_poll.try_borrow_mut() {
             let _ = s.poll(Duration::from_millis(0));
         }
@@ -710,8 +763,18 @@ fn create_pane(
             let title = session_poll
                 .try_borrow()
                 .ok()
-                .and_then(|s| s.engine.title())
-                .filter(|t| !t.is_empty())
+                .map(|s| {
+                    let base = s
+                        .engine
+                        .title()
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| "Termora".to_string());
+                    match s.state() {
+                        crate::session::SessionState::Exited => format!("{base} [exited]"),
+                        crate::session::SessionState::Failed => format!("{base} [failed]"),
+                        crate::session::SessionState::Running => base,
+                    }
+                })
                 .unwrap_or_else(|| "Termora".to_string());
             if let Ok(mut last) = last_title.try_borrow_mut() {
                 if *last != title {
@@ -723,6 +786,15 @@ fn create_pane(
         drawing_poll.queue_draw();
         ControlFlow::Continue
     });
+
+    // Register runtime for lifecycle/cleanup (e.g. pane close).
+    if let Ok(mut st) = split_state.try_borrow_mut() {
+        st.runtimes.push(PaneRuntime {
+            drawing_area: drawing_area.clone(),
+            alive: alive.clone(),
+            session: session_rc.clone(),
+        });
+    }
 
     // Resize PTY when drawing area size changes.
     let session_resize = session_rc.clone();
@@ -863,8 +935,18 @@ fn create_pane(
             let title = session_for_focus
                 .try_borrow()
                 .ok()
-                .and_then(|s| s.engine.title())
-                .filter(|t| !t.is_empty())
+                .map(|s| {
+                    let base = s
+                        .engine
+                        .title()
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| "Termora".to_string());
+                    match s.state() {
+                        crate::session::SessionState::Exited => format!("{base} [exited]"),
+                        crate::session::SessionState::Failed => format!("{base} [failed]"),
+                        crate::session::SessionState::Running => base,
+                    }
+                })
                 .unwrap_or_else(|| "Termora".to_string());
             title_for_focus.set_text(&title);
         }
@@ -886,6 +968,7 @@ pub fn build_ui(app: &Application) {
     let split_state = Rc::new(RefCell::new(SplitState {
         root_holder: root_holder.clone(),
         is_split: false,
+        runtimes: Vec::new(),
     }));
 
     // Top area: dynamic title of focused pane + space for window controls.

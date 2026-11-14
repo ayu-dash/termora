@@ -122,6 +122,14 @@ impl PtyHandle {
         child.wait().context("wait failed")
     }
 
+    pub fn kill(&self) -> Result<()> {
+        let mut child = self
+            .child
+            .lock()
+            .map_err(|_| anyhow::anyhow!("child lock poisoned"))?;
+        child.kill().context("failed to kill child process")
+    }
+
     pub fn process_id(&self) -> Option<u32> {
         self.child.lock().ok().and_then(|c| c.process_id())
     }
