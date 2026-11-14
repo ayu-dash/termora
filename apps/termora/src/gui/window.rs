@@ -278,7 +278,11 @@ pub fn build_ui(app: &Application) {
             );
             return false;
         }
-        eprintln!("termora: inserting {} dropped path(s)", paths.len());
+        eprintln!(
+            "termora: inserting {} dropped path(s): {:?}",
+            paths.len(),
+            paths
+        );
         insert_paths(&session_drop_text, &paths);
         true
     });
