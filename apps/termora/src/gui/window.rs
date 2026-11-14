@@ -236,14 +236,19 @@ fn create_pane(
                             {
                                 // root_holder currently contains the Paned; replace it with remaining pane.
                                 if let Some(paned_child) = st.root_holder.first_child() {
+                                    if let Ok(paned) = paned_child.clone().downcast::<gtk4::Paned>()
+                                    {
+                                        paned.set_start_child(None::<&gtk4::Widget>);
+                                        paned.set_end_child(None::<&gtk4::Widget>);
+                                    }
                                     st.root_holder.remove(&paned_child);
                                 }
                                 st.root_holder.append(&remaining_container);
-                                st.main_pane_container = remaining_container;
+                                st.main_pane_container = remaining_container.clone();
                                 st.is_split = false;
                                 st.first_da = Some(remaining_da.clone());
                                 st.second_da = None;
-                                st.first_container = Some(st.main_pane_container.clone());
+                                st.first_container = Some(remaining_container);
                                 st.second_container = None;
                                 st.split_orientation = None;
                                 remaining_da.grab_focus();
