@@ -2,9 +2,9 @@
 
 > *Forge your workflow. Expand your terminal.*
 
-**Status:** Early Phase 1 foundation — **pre-alpha, functional headless/interactive terminal core (GUI window pending system dependencies).**
+**Status:** Early Phase 1 — **pre-alpha, functional core and initial GTK4 terminal window (basic).**
 
-Termora is a modern, modular Linux terminal emulator written in Rust. The repository currently includes a working headless core (PTY + terminal engine adapter + session coordination, scrollback, config, input/quoting helpers, session manager) and a Unix interactive host-terminal mode; GTK desktop UI and full graphical terminal UX are not implemented yet.
+Termora is a modern, modular Linux terminal emulator written in Rust. The repository includes a working terminal core (PTY + terminal engine adapter + session coordination, scrollback, config, input/quoting helpers, session manager), Unix interactive host-terminal mode, and an initial GTK4 GUI window with basic rendering/input/resize integration. Full terminal compatibility and desktop UX are still in progress.
 
 ## Vision
 Build a correct, compatible, responsive, secure, and extensible Linux terminal emulator with native desktop integration, designed to stand on its own and (later) serve as a foundation for external integrations.
@@ -40,6 +40,7 @@ cargo test --workspace --all-features
 
 # Run Termora
 cargo run -p termora                        # interactive session in a TTY (Unix); smoke test in non-TTY
+cargo run -p termora -- --gui               # launch GTK4 terminal window (basic)
 cargo run -p termora -- --interactive|-i    # force interactive host-terminal session
 cargo run -p termora -- --cmd "echo hi"     # run a shell command via PTY/core session
 cargo run -p termora -- -e "ls -la"         # execute command via PTY/core session
@@ -48,7 +49,7 @@ cargo run -p termora -- --print-default-config
 cargo run -p termora -- --help
 ```
 
-> **Note:** a native GTK terminal window is not launched yet. GUI work (ADR-001/005) is currently blocked in environments missing verified GTK4 development packages/`pkg-config`; the headless and interactive modes exercise the real PTY+engine+session core.
+> **GUI:** built with GTK4 (feature `gui`, enabled by default). Requires GTK4 development/runtime libraries available on the system (verified with `pkg-config --modversion gtk4`). The current GUI provides a basic terminal view, keyboard input forwarding, PTY polling, and resize handling; rendering/compatibility/UX are still evolving.
 
 ## Documentation
 - [DESIGN.md](DESIGN.md) — design and architecture baseline

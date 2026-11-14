@@ -17,9 +17,10 @@ A final decision requires a prototype demonstrating:
 5. Wayland behavior validation (and X11 if in scope) on representative environments.
 6. A safe threading/dispatch model from PTY worker(s) to the GTK main loop without UI freezes.
 
-### Environment/prototype note (2026-11-14)
-- Session observed: Wayland (`XDG_SESSION_TYPE=wayland`, `WAYLAND_DISPLAY=wayland-0`, `DISPLAY=:0` present).
-- GTK4 compile spike **not executed** in this environment: `pkg-config` and GTK4 development packages were not found (`gtk4` pkg-config missing), so Rust GUI crate build/verification is blocked pending installation of verified system dependencies and toolchain prerequisites. Document required packages once confirmed for the target distro(s). Status remains **Proposed**.
+### Prototype/build evidence (2026-11-14)
+- System dependencies available: `pkg-config 2.5.1`, `gtk4 4.22.4` (verified via `pkg-config`).
+- Initial GTK4 frontend integrated and **compiled successfully** (`cargo check/clippy/test` with default `gui` feature): application window, drawing area viewport, session spawn, PTY polling/redraw loop, keyboard input forwarding, and resize propagation (basic implementation in `apps/termora/src/gui/`).
+- Runtime GUI launch behavior not fully validated in automated/headless tool context, but build/integration milestone is achieved. Status remains **Proposed** pending broader UX, rendering, input-method/DnD/clipboard, and Wayland/X11 behavior verification.
 
 ## Alternatives considered
 - **Iced:** modern Rust GUI; requires validation of desktop integration depth (DnD/clipboard/IME/accessibility) and fit for terminal-specific rendering/perf.

@@ -18,6 +18,14 @@ toml.workspace = true
 dirs.workspace = true
 nix.workspace = true
 libc.workspace = true
+gtk4 = { workspace = true, optional = true }
+glib = { workspace = true, optional = true }
+pango = { workspace = true, optional = true }
+pangocairo = { workspace = true, optional = true }
+
+[features]
+default = ["gui"]
+gui = ["dep:gtk4", "dep:glib", "dep:pango", "dep:pangocairo"]
 
 [dev-dependencies]
 # (add as needed)

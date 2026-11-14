@@ -14,7 +14,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - `rust-toolchain.toml` and GitHub pull request template.
 - Phase 0 prototype spikes: `portable-pty` PTY spike and `alacritty_terminal` engine spike with recorded run evidence.
 - Phase 1 core foundation in `apps/termora`: config (TOML load/validate/defaults), PTY wrapper, terminal engine adapter (scrollback/title), session coordinator, session manager, input encoding, shell quoting, CLI (`--smoke`, `--cmd`, `--interactive`, `--print-default-config`, `--version`), unit/integration tests.
+- Initial GTK4 GUI frontend (`--gui`, default feature): window, terminal drawing area, PTY polling/redraw, basic keyboard input forwarding, and resize propagation (basic implementation).
 
 ### Known limitations
-- No GTK/native GUI window yet; ADR-001/005 GUI prototype/build blocked in environments without verified GTK4 dev packages and `pkg-config`.
-- Terminal capabilities, compatibility matrix, rendering, clipboard/DnD, IPC, and graphics protocols are incomplete or unverified.
+- GUI is an early implementation (basic text rendering, limited key/mode handling, no clipboard/DnD/tabs/split/search/selection UI yet); runtime behavior needs broader validation.
+- Terminal capabilities, compatibility matrix, font shaping, graphics protocols, and IPC are incomplete or unverified.

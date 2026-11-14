@@ -28,6 +28,7 @@ fn print_usage() {
     println!("Termora {}", env!("CARGO_PKG_VERSION"));
     println!("Usage:");
     println!("  termora                       Start interactive terminal session (TTY) or run smoke test (non-TTY)");
+    println!("  termora --gui                 Start GTK terminal window");
     println!("  termora -i, --interactive     Start interactive terminal session in current terminal (Unix)");
     println!("  termora --smoke               Run headless core smoke test");
     println!(
@@ -89,6 +90,16 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some("--smoke") => return run_smoke(&app_cfg),
+        Some("--gui") => {
+            #[cfg(feature = "gui")]
+            {
+                return termora::gui::run();
+            }
+            #[cfg(not(feature = "gui"))]
+            {
+                anyhow::bail!("GUI support not compiled in (enable feature 'gui')");
+            }
+        }
         Some("--interactive" | "-i") => {
             #[cfg(unix)]
             {

@@ -1,6 +1,8 @@
-//! Termora core library (early foundation).
+//! Termora core library.
 
 pub mod config;
+#[cfg(feature = "gui")]
+pub mod gui;
 pub mod input;
 #[cfg(unix)]
 pub mod interactive;
