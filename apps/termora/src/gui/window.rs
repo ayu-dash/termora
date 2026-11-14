@@ -230,9 +230,9 @@ fn create_pane(
                                 paned.set_hexpand(true);
                                 paned.set_vexpand(true);
                                 paned.set_wide_handle(true);
+                                st.root_holder.remove(&st.main_pane_container);
                                 paned.set_start_child(Some(&st.main_pane_container));
                                 paned.set_end_child(Some(&new_pane.widget));
-                                st.root_holder.remove(&st.main_pane_container);
                                 st.root_holder.append(&paned);
                                 st.is_split = true;
                                 st.first_da = st.first_da.clone().or(Some(drawing_key.clone()));
@@ -259,9 +259,9 @@ fn create_pane(
                                 paned.set_hexpand(true);
                                 paned.set_vexpand(true);
                                 paned.set_wide_handle(true);
+                                st.root_holder.remove(&st.main_pane_container);
                                 paned.set_start_child(Some(&st.main_pane_container));
                                 paned.set_end_child(Some(&new_pane.widget));
-                                st.root_holder.remove(&st.main_pane_container);
                                 st.root_holder.append(&paned);
                                 st.is_split = true;
                                 st.first_da = st.first_da.clone().or(Some(drawing_key.clone()));
