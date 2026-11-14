@@ -4,11 +4,65 @@ use crate::shell::quote_posix_shell_paths;
 use glib::ControlFlow;
 use gtk4::gdk;
 use gtk4::prelude::*;
-use gtk4::{Application, ApplicationWindow, Box as GtkBox, DrawingArea, DropTarget, Orientation};
+use gtk4::{
+    Application, ApplicationWindow, Box as GtkBox, DragSource, DrawingArea, DropTarget,
+    GestureDrag, Orientation,
+};
 use pango::FontDescription;
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CellPos {
+    row: i32,
+    col: i32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Selection {
+    anchor: Option<CellPos>,
+    end: Option<CellPos>,
+    active: bool,
+}
+
+impl Selection {
+    fn clear(&mut self) {
+        self.anchor = None;
+        self.end = None;
+        self.active = false;
+    }
+
+    fn normalized(&self) -> Option<(CellPos, CellPos)> {
+        let a = self.anchor?;
+        let b = self.end?;
+        if (a.row, a.col) <= (b.row, b.col) {
+            Some((a, b))
+        } else {
+            Some((b, a))
+        }
+    }
+
+    fn contains(&self, row: i32, col: i32) -> bool {
+        let Some((s, e)) = self.normalized() else {
+            return false;
+        };
+        if row < s.row || row > e.row {
+            return false;
+        }
+        if s.row == e.row {
+            return col >= s.col && col <= e.col;
+        }
+        if row == s.row {
+            return col >= s.col;
+        }
+        if row == e.row {
+            return col <= e.col;
+        }
+        true
+    }
+}
 
 #[derive(Clone, Copy)]
 struct CellMetrics {
@@ -38,17 +92,49 @@ pub fn build_ui(app: &Application) {
         line_height: 18.0,
     }));
     let session_rc = Rc::new(RefCell::new(session));
+    let selection_rc = Rc::new(RefCell::new(Selection::default()));
 
     let metrics_draw = metrics.clone();
     let session_draw = session_rc.clone();
+    let selection_draw = selection_rc.clone();
     drawing_area.set_draw_func(move |_area, cr, width, height| {
-        draw_terminal(cr, width, height, &session_draw, &metrics_draw);
+        draw_terminal(
+            cr,
+            width,
+            height,
+            &session_draw,
+            &metrics_draw,
+            &selection_draw,
+        );
     });
 
-    // Keyboard input -> PTY.
+    // Keyboard input -> PTY (and copy selection shortcut).
     let key_controller = gtk4::EventControllerKey::new();
     let session_key = session_rc.clone();
+    let selection_key = selection_rc.clone();
+    let drawing_key = drawing_area.clone();
     key_controller.connect_key_pressed(move |_ctrl, keyval, _keycode, modifier| {
+        let ctrl = modifier.contains(gdk::ModifierType::CONTROL_MASK);
+        let shift = modifier.contains(gdk::ModifierType::SHIFT_MASK);
+        // Ctrl+Shift+C: copy selection if present.
+        if ctrl && shift {
+            if let Some(ch) = keyval.to_unicode() {
+                if ch == 'C' || ch == 'c' {
+                    let text = {
+                        let sel = selection_key.borrow();
+                        let s = session_key.borrow();
+                        selected_text(&s, &sel)
+                    };
+                    if let Some(text) = text {
+                        if let Some(display) = gdk::Display::default() {
+                            display.clipboard().set_text(&text);
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
+        }
+
         let bytes = keyval_to_bytes(keyval, modifier);
         if bytes.is_empty() {
             return glib::Propagation::Proceed;
@@ -56,28 +142,75 @@ pub fn build_ui(app: &Application) {
         if let Ok(mut s) = session_key.try_borrow_mut() {
             let _ = s.write(&bytes);
         }
+        // Clear selection on user input.
+        if let Ok(mut sel) = selection_key.try_borrow_mut() {
+            sel.clear();
+            drawing_key.queue_draw();
+        }
         glib::Propagation::Stop
     });
     drawing_area.add_controller(key_controller);
+
+    // Mouse selection (left button drag).
+    let drag_gesture = GestureDrag::new();
+    drag_gesture.set_button(gdk::BUTTON_PRIMARY);
+    let selection_drag_begin = selection_rc.clone();
+    let metrics_drag_begin = metrics.clone();
+    let session_drag_begin = session_rc.clone();
+    let drawing_drag_begin = drawing_area.clone();
+    drag_gesture.connect_drag_begin(move |_gesture, x, y| {
+        let pos = point_to_cell(x, y, &metrics_drag_begin, &session_drag_begin);
+        if let Ok(mut sel) = selection_drag_begin.try_borrow_mut() {
+            sel.anchor = pos;
+            sel.end = pos;
+            sel.active = true;
+        }
+        drawing_drag_begin.grab_focus();
+        drawing_drag_begin.queue_draw();
+    });
+    let selection_drag_update = selection_rc.clone();
+    let metrics_drag_update = metrics.clone();
+    let session_drag_update = session_rc.clone();
+    let drawing_drag_update = drawing_area.clone();
+    drag_gesture.connect_drag_update(move |gesture, off_x, off_y| {
+        if let Some((sx, sy)) = gesture.start_point() {
+            let pos = point_to_cell(
+                sx + off_x,
+                sy + off_y,
+                &metrics_drag_update,
+                &session_drag_update,
+            );
+            if let Ok(mut sel) = selection_drag_update.try_borrow_mut() {
+                if sel.active {
+                    sel.end = pos;
+                }
+            }
+            drawing_drag_update.queue_draw();
+        }
+    });
+    let selection_drag_end = selection_rc.clone();
+    let drawing_drag_end = drawing_area.clone();
+    drag_gesture.connect_drag_end(move |_gesture, _off_x, _off_y| {
+        if let Ok(mut sel) = selection_drag_end.try_borrow_mut() {
+            sel.active = false;
+            // Clear empty selection (click without drag).
+            if sel.anchor == sel.end {
+                sel.clear();
+            }
+        }
+        drawing_drag_end.queue_draw();
+    });
+    drawing_area.add_controller(drag_gesture);
 
     // Poll PTY output and redraw.
     let drawing_poll = drawing_area.clone();
     let session_poll = session_rc.clone();
     glib::timeout_add_local(Duration::from_millis(16), move || {
-        let mut alive = true;
         if let Ok(mut s) = session_poll.try_borrow_mut() {
             let _ = s.poll(Duration::from_millis(0));
-            if s.state() != crate::session::SessionState::Running {
-                // Keep UI open to show final state.
-                alive = true;
-            }
         }
         drawing_poll.queue_draw();
-        if alive {
-            ControlFlow::Continue
-        } else {
-            ControlFlow::Break
-        }
+        ControlFlow::Continue
     });
 
     // Resize PTY when drawing area size changes.
@@ -98,8 +231,38 @@ pub fn build_ui(app: &Application) {
         }
     });
 
-    // Drag and drop: insert file paths as safely quoted text (no execution).
-    // Accept text/uri-list payloads (common for file managers, including folders).
+    // Drag source: allow dragging selected text (and file URIs for existing paths) out of terminal.
+    let drag_source = DragSource::new();
+    drag_source.set_actions(gdk::DragAction::COPY);
+    let session_src = session_rc.clone();
+    let selection_src = selection_rc.clone();
+    drag_source.connect_prepare(move |_src, _x, _y| {
+        let text = {
+            let sel = selection_src.borrow();
+            let s = session_src.borrow();
+            selected_text(&s, &sel)
+        }?;
+        let uri_text = selected_paths_as_uri_list(&text);
+        if let Some(uri_text) = uri_text {
+            // Provide both plain text and URI list for better compatibility (e.g. web file uploads).
+            let bytes_text = glib::Bytes::from_owned(text.into_bytes());
+            let bytes_uri = glib::Bytes::from_owned(uri_text.into_bytes());
+            let content = gdk::ContentProvider::new_union(&[
+                gdk::ContentProvider::for_bytes("text/plain;charset=utf-8", &bytes_text),
+                gdk::ContentProvider::for_bytes("text/uri-list", &bytes_uri),
+            ]);
+            Some(content)
+        } else {
+            let bytes_text = glib::Bytes::from_owned(text.into_bytes());
+            Some(gdk::ContentProvider::for_bytes(
+                "text/plain;charset=utf-8",
+                &bytes_text,
+            ))
+        }
+    });
+    drawing_area.add_controller(drag_source);
+
+    // Drag and drop (target): insert file paths as safely quoted text (no execution).
     let drop_text = DropTarget::new(glib::types::Type::STRING, gdk::DragAction::COPY);
     let session_drop_text = session_rc.clone();
     drop_text.connect_drop(move |_target, value, _x, _y| {
@@ -136,6 +299,115 @@ pub fn build_ui(app: &Application) {
     drawing_area.grab_focus();
 }
 
+fn point_to_cell(
+    x: f64,
+    y: f64,
+    metrics: &Rc<RefCell<CellMetrics>>,
+    session: &Rc<RefCell<TerminalSession>>,
+) -> Option<CellPos> {
+    let m = metrics.borrow();
+    let (cols, rows) = session.borrow().engine.size();
+    if m.char_width <= 0.0 || m.line_height <= 0.0 {
+        return None;
+    }
+    let col = (x / m.char_width).floor() as i32;
+    let row = (y / m.line_height).floor() as i32;
+    let col = col.clamp(0, (cols as i32).saturating_sub(1));
+    let row = row.clamp(0, (rows as i32).saturating_sub(1));
+    Some(CellPos { row, col })
+}
+
+fn selected_text(session: &TerminalSession, selection: &Selection) -> Option<String> {
+    let (s, e) = selection.normalized()?;
+    let (cols, rows) = session.engine.size();
+    if cols == 0 || rows == 0 {
+        return None;
+    }
+    let mut out = String::new();
+    for r in s.row..=e.row {
+        if r < 0 || r >= rows as i32 {
+            continue;
+        }
+        let row = r as usize;
+        let c_start = if r == s.row { s.col.max(0) as usize } else { 0 };
+        let c_end = if r == e.row {
+            e.col.max(0) as usize
+        } else {
+            cols.saturating_sub(1) as usize
+        };
+        for c in c_start..=c_end.min(cols.saturating_sub(1) as usize) {
+            if let Some(ch) = session.engine.cell_char(row, c) {
+                out.push(ch);
+            }
+        }
+        if r != e.row {
+            // Trim trailing spaces per intermediate line for cleaner text.
+            while out.ends_with(' ') {
+                out.pop();
+            }
+            out.push('\n');
+        }
+    }
+    // Trim trailing spaces on final segment.
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn selected_paths_as_uri_list(text: &str) -> Option<String> {
+    let mut uris: Vec<String> = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim().trim_matches(|c| c == '\'' || c == '"');
+        if line.is_empty() {
+            continue;
+        }
+        // Accept obvious paths/URIs.
+        let candidate = if line.starts_with("file://")
+            || line.starts_with('/')
+            || line.starts_with("~/")
+            || line.starts_with("./")
+            || line.starts_with("../")
+        {
+            Some(line.to_string())
+        } else {
+            None
+        };
+        let Some(candidate) = candidate else { continue };
+
+        let path_str = if let Some(rest) = candidate.strip_prefix("file://") {
+            percent_decode_uri_path(rest)
+        } else if let Some(rest) = candidate.strip_prefix("~/") {
+            if let Some(home) = dirs::home_dir() {
+                home.join(rest).to_string_lossy().into_owned()
+            } else {
+                continue;
+            }
+        } else {
+            candidate.clone()
+        };
+
+        let path = Path::new(&path_str);
+        if path.exists() {
+            if let Ok(uri) = glib::filename_to_uri(path, None) {
+                uris.push(uri.to_string());
+            } else {
+                // Fallback: construct file URI manually.
+                uris.push(format!("file://{}", path_str.replace(' ', "%20")));
+            }
+        }
+    }
+    if uris.is_empty() {
+        None
+    } else {
+        Some(uris.join("\r\n") + "\r\n")
+    }
+}
+
 fn insert_paths(session: &Rc<RefCell<TerminalSession>>, paths: &[String]) {
     let quoted = quote_posix_shell_paths(paths.iter().map(|s| s.as_str()));
     if let Ok(mut s) = session.try_borrow_mut() {
@@ -155,7 +427,6 @@ fn paths_from_uri_list_text(text: &str) -> Vec<String> {
             } else if let Some(rest) = line.strip_prefix("file:") {
                 Some(percent_decode_uri_path(rest))
             } else if line.starts_with('/') {
-                // Some file managers provide plain absolute paths as text.
                 Some(line.to_string())
             } else {
                 None
@@ -197,8 +468,8 @@ fn draw_terminal(
     height: i32,
     session: &Rc<RefCell<TerminalSession>>,
     metrics: &Rc<RefCell<CellMetrics>>,
+    selection: &Rc<RefCell<Selection>>,
 ) {
-    // Background
     cr.set_source_rgb(0.07, 0.07, 0.09);
     cr.rectangle(0.0, 0.0, width as f64, height as f64);
     let _ = cr.fill();
@@ -207,7 +478,6 @@ fn draw_terminal(
     let font_desc = FontDescription::from_string("Monospace 11");
     layout.set_font_description(Some(&font_desc));
 
-    // Update metrics from font.
     layout.set_text("M");
     let (mw, mh) = layout.pixel_size();
     if mw > 0 && mh > 0 {
@@ -225,21 +495,38 @@ fn draw_terminal(
         let m = metrics.borrow();
         (m.char_width, m.line_height)
     };
+    let sel = selection.borrow();
 
-    cr.set_source_rgb(0.92, 0.92, 0.92);
     for r in 0..rows as usize {
-        if let Some(line) = s.engine.viewport_line_text(r) {
-            if line.is_empty() {
-                continue;
+        let Some(line) = s.engine.viewport_line_text(r) else {
+            continue;
+        };
+
+        // Draw selection highlight for this row (simple per-cell background approximation).
+        if sel.normalized().is_some() {
+            let c_start = 0usize;
+            let c_end = cols.saturating_sub(1) as usize;
+            for c in c_start..=c_end {
+                if sel.contains(r as i32, c as i32) {
+                    let x = c as f64 * m_w;
+                    let y = r as f64 * m_h;
+                    cr.set_source_rgba(0.25, 0.45, 0.75, 0.45);
+                    cr.rectangle(x, y, m_w, m_h);
+                    let _ = cr.fill();
+                }
             }
+        }
+
+        if !line.is_empty() {
             layout.set_text(&line);
             let y = r as f64 * m_h;
+            cr.set_source_rgb(0.92, 0.92, 0.92);
             cr.move_to(0.0, y);
             pangocairo::functions::show_layout(cr, &layout);
         }
     }
 
-    // Cursor (block outline) when not scrolled back.
+    // Cursor
     if s.engine.display_offset() == 0 {
         let (cur_line, cur_col) = s.engine.cursor();
         if cur_line >= 0 && (cur_line as usize) < rows as usize && cur_col < cols as usize {
@@ -260,6 +547,7 @@ fn keyval_to_bytes(keyval: gtk4::gdk::Key, modifier: gtk4::gdk::ModifierType) ->
 
     if ctrl {
         if let Some(ch) = keyval.to_unicode() {
+            // Don't steal Ctrl+Shift+C/V here except handled above; general ctrl mapping:
             let code = match ch {
                 '@' | ' ' => Some(0x00u8),
                 'a'..='z' => Some((ch as u8) - b'a' + 1),
