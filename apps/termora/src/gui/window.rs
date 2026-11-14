@@ -431,7 +431,7 @@ pub fn build_ui(app: &Application) {
         let provider = gtk4::CssProvider::new();
         provider.load_from_data(
             "window.termora-window, window.termora-window.background { \
-                background-color: transparent; \
+                background-color: @view_bg_color; \
              } \
              .termora-overlay-root { background-color: transparent; } \
              .termora-surface-frame { \
@@ -439,7 +439,7 @@ pub fn build_ui(app: &Application) {
                 border-radius: 12px; \
                 overflow: hidden; \
              } \
-             .termora-top-inset { background-color: transparent; } \
+             .termora-top-inset { background-color: @view_bg_color; } \
              .termora-surface { background-color: transparent; } \
              .termora-dynamic-island { \
                 background: transparent; background-image: none; \
