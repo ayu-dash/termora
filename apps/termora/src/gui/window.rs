@@ -563,14 +563,31 @@ fn create_pane(
                                                         "/tmp/opencode/termora-paste-{ts}.png"
                                                     ));
                                                     if tex.save_to_png(&path).is_ok() {
-                                                        let quoted =
-                                                            crate::shell::quote_posix_shell_paths(
-                                                                [path.to_string_lossy().as_ref()],
-                                                            );
+                                                        // Insert raw path for app/TUI paste targets (shell quoting can break path parsing).
+                                                        let bytes =
+                                                            path.to_string_lossy().into_owned();
                                                         if let Ok(mut s) =
                                                             session_paste_img.try_borrow_mut()
                                                         {
-                                                            let _ = s.write(quoted.as_bytes());
+                                                            let bracketed =
+                                                                s.engine.bracketed_paste_enabled();
+                                                            if bracketed {
+                                                                let mut data = Vec::with_capacity(
+                                                                    bytes.len() + 12,
+                                                                );
+                                                                data.extend_from_slice(
+                                                                    b"\x1b[200~",
+                                                                );
+                                                                data.extend_from_slice(
+                                                                    bytes.as_bytes(),
+                                                                );
+                                                                data.extend_from_slice(
+                                                                    b"\x1b[201~",
+                                                                );
+                                                                let _ = s.write(&data);
+                                                            } else {
+                                                                let _ = s.write(bytes.as_bytes());
+                                                            }
                                                         }
                                                     }
                                                 }
