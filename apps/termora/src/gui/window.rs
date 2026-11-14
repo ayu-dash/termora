@@ -93,6 +93,44 @@ struct SplitState {
     /// The pane container currently occupying the root (single pane box or split child).
     main_pane_container: gtk4::Box,
     is_split: bool,
+    first_da: Option<DrawingArea>,
+    second_da: Option<DrawingArea>,
+    /// Orientation of the split paned: Horizontal => left/right, Vertical => top/bottom.
+    split_orientation: Option<Orientation>,
+}
+
+fn focus_pane_in_direction(state: &SplitState, current: &DrawingArea, dir: &str) {
+    if !state.is_split {
+        return;
+    }
+    let (Some(first), Some(second), Some(orient)) = (
+        state.first_da.as_ref(),
+        state.second_da.as_ref(),
+        state.split_orientation,
+    ) else {
+        return;
+    };
+    let is_first = current == first;
+    let is_second = current == second;
+    if !is_first && !is_second {
+        return;
+    }
+    let target = match orient {
+        Orientation::Horizontal => match dir {
+            "left" if is_second => Some(first),
+            "right" if is_first => Some(second),
+            _ => None,
+        },
+        Orientation::Vertical => match dir {
+            "up" if is_second => Some(first),
+            "down" if is_first => Some(second),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(t) = target {
+        t.grab_focus();
+    }
 }
 
 fn create_pane(
@@ -154,9 +192,30 @@ fn create_pane(
         let ctrl = modifier.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = modifier.contains(gdk::ModifierType::SHIFT_MASK);
 
-        // Ctrl+Shift+D: split vertically (side-by-side), once.
         if ctrl && shift {
+            // Focus navigation: arrows and vim keys (h/j/k/l).
+            let dir = match keyval {
+                gdk::Key::Left => Some("left"),
+                gdk::Key::Right => Some("right"),
+                gdk::Key::Up => Some("up"),
+                gdk::Key::Down => Some("down"),
+                _ => keyval.to_unicode().and_then(|ch| match ch {
+                    'h' | 'H' => Some("left"),
+                    'j' | 'J' => Some("down"),
+                    'k' | 'K' => Some("up"),
+                    'l' | 'L' => Some("right"),
+                    _ => None,
+                }),
+            };
+            if let Some(dir) = dir {
+                if let Ok(st) = split_for_key.try_borrow() {
+                    focus_pane_in_direction(&st, &drawing_key, dir);
+                }
+                return glib::Propagation::Stop;
+            }
+
             if let Some(ch) = keyval.to_unicode() {
+                // Ctrl+Shift+D: split vertically (side-by-side), once.
                 if ch == 'D' || ch == 'd' {
                     let already_split = split_for_key
                         .try_borrow()
@@ -176,12 +235,16 @@ fn create_pane(
                                 st.root_holder.remove(&st.main_pane_container);
                                 st.root_holder.append(&paned);
                                 st.is_split = true;
+                                st.first_da = st.first_da.clone().or(Some(drawing_key.clone()));
+                                st.second_da = Some(new_pane.drawing_area.clone());
+                                st.split_orientation = Some(Orientation::Horizontal);
                                 new_pane.drawing_area.grab_focus();
                             }
                         }
                     }
                     return glib::Propagation::Stop;
                 }
+                // Ctrl+Shift+E: split horizontally (top/bottom), once.
                 if ch == 'E' || ch == 'e' {
                     let already_split = split_for_key
                         .try_borrow()
@@ -201,6 +264,9 @@ fn create_pane(
                                 st.root_holder.remove(&st.main_pane_container);
                                 st.root_holder.append(&paned);
                                 st.is_split = true;
+                                st.first_da = st.first_da.clone().or(Some(drawing_key.clone()));
+                                st.second_da = Some(new_pane.drawing_area.clone());
+                                st.split_orientation = Some(Orientation::Vertical);
                                 new_pane.drawing_area.grab_focus();
                             }
                         }
@@ -561,6 +627,9 @@ pub fn build_ui(app: &Application) {
         root_holder: root_holder.clone(),
         main_pane_container: GtkBox::new(Orientation::Vertical, 0),
         is_split: false,
+        first_da: None,
+        second_da: None,
+        split_orientation: None,
     }));
 
     let pane = match create_pane(&app_cfg, &palette_rc, &split_state) {
@@ -570,6 +639,7 @@ pub fn build_ui(app: &Application) {
     {
         let mut st = split_state.borrow_mut();
         st.main_pane_container = pane.widget.clone();
+        st.first_da = Some(pane.drawing_area.clone());
     }
     root_holder.append(&pane.widget);
 
