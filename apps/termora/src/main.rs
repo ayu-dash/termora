@@ -19,10 +19,11 @@ fn print_session(session: &TerminalSession) {
 }
 
 fn print_usage() {
-    println!("Termora (early foundation, headless core)");
+    println!("Termora (early foundation)");
     println!("Usage:");
     println!("  termora                       Run headless core smoke test");
     println!("  termora --smoke               Run headless core smoke test");
+    println!("  termora --interactive|-i      Run interactive shell in current terminal (Unix)");
     println!(
         "  termora --cmd <shell command> Run command via PTY/session and print visible output"
     );
@@ -46,6 +47,20 @@ fn main() -> anyhow::Result<()> {
     }
 
     let app_cfg = AppConfig::load_default_path().unwrap_or_default();
+
+    if args.first().map(String::as_str) == Some("--interactive")
+        || args.first().map(String::as_str) == Some("-i")
+    {
+        #[cfg(unix)]
+        {
+            let config = SessionConfig::from_app_config(&app_cfg);
+            return termora::interactive::run_interactive(config);
+        }
+        #[cfg(not(unix))]
+        {
+            anyhow::bail!("--interactive is only supported on Unix");
+        }
+    }
 
     let config = if args.is_empty() || args == ["--smoke"] {
         SessionConfig {

@@ -125,4 +125,15 @@ impl PtyHandle {
     pub fn process_id(&self) -> Option<u32> {
         self.child.lock().ok().and_then(|c| c.process_id())
     }
+
+    /// Raw fd of the PTY master (Unix), if available. Used for poll-based interactive mode.
+    #[cfg(unix)]
+    pub fn master_as_raw_fd(&self) -> Option<std::os::fd::RawFd> {
+        self.master.as_raw_fd()
+    }
+
+    #[cfg(not(unix))]
+    pub fn master_as_raw_fd(&self) -> Option<i32> {
+        None
+    }
 }
