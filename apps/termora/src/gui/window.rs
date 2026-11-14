@@ -95,6 +95,8 @@ struct SplitState {
     is_split: bool,
     first_da: Option<DrawingArea>,
     second_da: Option<DrawingArea>,
+    first_container: Option<gtk4::Box>,
+    second_container: Option<gtk4::Box>,
     /// Orientation of the split paned: Horizontal => left/right, Vertical => top/bottom.
     split_orientation: Option<Orientation>,
 }
@@ -215,6 +217,41 @@ fn create_pane(
             }
 
             if let Some(ch) = keyval.to_unicode() {
+                // Ctrl+Shift+W: close focused split pane (unsplit), if split.
+                if ch == 'W' || ch == 'w' {
+                    if let Ok(mut st) = split_for_key.try_borrow_mut() {
+                        if st.is_split {
+                            let is_first = st.first_da.as_ref().is_some_and(|d| d == &drawing_key);
+                            let is_second =
+                                st.second_da.as_ref().is_some_and(|d| d == &drawing_key);
+                            let (remaining_container, remaining_da) = if is_second {
+                                (st.first_container.clone(), st.first_da.clone())
+                            } else if is_first {
+                                (st.second_container.clone(), st.second_da.clone())
+                            } else {
+                                (None, None)
+                            };
+                            if let (Some(remaining_container), Some(remaining_da)) =
+                                (remaining_container, remaining_da)
+                            {
+                                // root_holder currently contains the Paned; replace it with remaining pane.
+                                if let Some(paned_child) = st.root_holder.first_child() {
+                                    st.root_holder.remove(&paned_child);
+                                }
+                                st.root_holder.append(&remaining_container);
+                                st.main_pane_container = remaining_container;
+                                st.is_split = false;
+                                st.first_da = Some(remaining_da.clone());
+                                st.second_da = None;
+                                st.first_container = Some(st.main_pane_container.clone());
+                                st.second_container = None;
+                                st.split_orientation = None;
+                                remaining_da.grab_focus();
+                            }
+                        }
+                    }
+                    return glib::Propagation::Stop;
+                }
                 // Ctrl+Shift+D: split vertically (side-by-side), once.
                 if ch == 'D' || ch == 'd' {
                     let already_split = split_for_key
@@ -237,6 +274,8 @@ fn create_pane(
                                 st.is_split = true;
                                 st.first_da = st.first_da.clone().or(Some(drawing_key.clone()));
                                 st.second_da = Some(new_pane.drawing_area.clone());
+                                st.first_container = Some(st.main_pane_container.clone());
+                                st.second_container = Some(new_pane.widget.clone());
                                 st.split_orientation = Some(Orientation::Horizontal);
                                 new_pane.drawing_area.grab_focus();
                             }
@@ -266,6 +305,8 @@ fn create_pane(
                                 st.is_split = true;
                                 st.first_da = st.first_da.clone().or(Some(drawing_key.clone()));
                                 st.second_da = Some(new_pane.drawing_area.clone());
+                                st.first_container = Some(st.main_pane_container.clone());
+                                st.second_container = Some(new_pane.widget.clone());
                                 st.split_orientation = Some(Orientation::Vertical);
                                 new_pane.drawing_area.grab_focus();
                             }
@@ -646,6 +687,8 @@ pub fn build_ui(app: &Application) {
         is_split: false,
         first_da: None,
         second_da: None,
+        first_container: None,
+        second_container: None,
         split_orientation: None,
     }));
 
@@ -657,6 +700,7 @@ pub fn build_ui(app: &Application) {
         let mut st = split_state.borrow_mut();
         st.main_pane_container = pane.widget.clone();
         st.first_da = Some(pane.drawing_area.clone());
+        st.first_container = Some(pane.widget.clone());
     }
     root_holder.append(&pane.widget);
 
