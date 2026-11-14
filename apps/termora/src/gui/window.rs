@@ -410,6 +410,8 @@ pub fn build_ui(app: &Application) {
         .default_height(600)
         .child(&overlay)
         .build();
+    // Prevent resizing so small that terminal content/controls become unreadable.
+    window.set_size_request(360, 220);
     window.add_css_class("termora-window");
 
     // Hide default header bar; controls are provided by floating pill.
