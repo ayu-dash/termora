@@ -354,7 +354,7 @@ pub fn build_ui(app: &Application) {
     overlay.set_child(Some(&content_box));
 
     // "Dynamic island" style floating window controls at top-right.
-    let controls_pill = GtkBox::new(Orientation::Horizontal, 2);
+    let controls_pill = GtkBox::new(Orientation::Horizontal, 4);
     controls_pill.add_css_class("termora-dynamic-island");
 
     let minimize_btn = gtk4::Button::from_icon_name("window-minimize-symbolic");
@@ -429,13 +429,13 @@ pub fn build_ui(app: &Application) {
              .termora-dynamic-island { \
                 background-color: rgba(40, 40, 44, 0.94); \
                 border-radius: 999px; \
-                padding: 3px 7px; \
+                padding: 5px 8px; \
                 margin: 0; \
                 border: 1px solid rgba(255, 255, 255, 0.06); \
                 box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28); \
              } \
              .termora-dynamic-island .island-btn { \
-                min-height: 18px; min-width: 18px; padding: 1px 3px; margin: 0; \
+                min-height: 22px; min-width: 22px; padding: 0; margin: 0; \
                 border-radius: 999px; border: none; box-shadow: none; \
                 background: transparent; background-image: none; outline: none; \
                 -gtk-icon-size: 12px; \
