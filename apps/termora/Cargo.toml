@@ -1,0 +1,12 @@
+[package]
+name = "termora"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Termora — Linux terminal emulator (bootstrap)"
+publish = false
+
+[dependencies]
+# Intentionally empty: GUI/terminal/PTY dependencies will be added after Phase 0 evaluation (ADRs).

@@ -1,0 +1,26 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Cargo (keep Cargo.lock for binary app once created)
+# Cargo.lock
+
+# IDE/editor
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs/temp
+*.log
+/tmp/
+.env
+.env.*
+
+# Local
+*.local
