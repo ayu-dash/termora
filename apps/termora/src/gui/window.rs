@@ -339,29 +339,77 @@ pub fn build_ui(app: &Application) {
     });
     drawing_area.add_controller(drop_text);
 
-    let container = GtkBox::new(Orientation::Vertical, 0);
-    container.append(&drawing_area);
+    let overlay = gtk4::Overlay::new();
+    overlay.set_child(Some(&drawing_area));
+
+    // "Dynamic island" style floating window controls at top-right.
+    let controls_pill = GtkBox::new(Orientation::Horizontal, 4);
+    controls_pill.add_css_class("termora-dynamic-island");
+    controls_pill.set_halign(gtk4::Align::End);
+    controls_pill.set_valign(gtk4::Align::Start);
+    controls_pill.set_margin_top(8);
+    controls_pill.set_margin_end(8);
+
+    let minimize_btn = gtk4::Button::from_icon_name("window-minimize-symbolic");
+    minimize_btn.add_css_class("flat");
+    minimize_btn.add_css_class("island-btn");
+    let maximize_btn = gtk4::Button::from_icon_name("window-maximize-symbolic");
+    maximize_btn.add_css_class("flat");
+    maximize_btn.add_css_class("island-btn");
+    let close_btn = gtk4::Button::from_icon_name("window-close-symbolic");
+    close_btn.add_css_class("flat");
+    close_btn.add_css_class("island-btn");
+    close_btn.add_css_class("close");
+
+    controls_pill.append(&minimize_btn);
+    controls_pill.append(&maximize_btn);
+    controls_pill.append(&close_btn);
+    overlay.add_overlay(&controls_pill);
 
     let window = ApplicationWindow::builder()
         .application(app)
         .title("Termora")
         .default_width(900)
         .default_height(600)
-        .child(&container)
+        .child(&overlay)
         .build();
 
-    // Minimal header bar to keep window controls (close/minimize/maximize) accessible.
-    let header = gtk4::HeaderBar::new();
-    header.set_show_title_buttons(true);
-    header.set_title_widget(Some(&GtkBox::new(Orientation::Horizontal, 0)));
-    header.add_css_class("flat");
-    window.set_titlebar(Some(&header));
+    // Hide default header bar; controls are provided by floating pill.
+    let empty_titlebar = GtkBox::new(Orientation::Horizontal, 0);
+    empty_titlebar.set_visible(false);
+    window.set_titlebar(Some(&empty_titlebar));
+
+    let win_min = window.clone();
+    minimize_btn.connect_clicked(move |_| {
+        win_min.minimize();
+    });
+    let win_max = window.clone();
+    maximize_btn.connect_clicked(move |_| {
+        if win_max.is_maximized() {
+            win_max.unmaximize();
+        } else {
+            win_max.maximize();
+        }
+    });
+    let win_close = window.clone();
+    close_btn.connect_clicked(move |_| {
+        win_close.close();
+    });
 
     if let Some(display) = gdk::Display::default() {
         let provider = gtk4::CssProvider::new();
         provider.load_from_data(
-            "headerbar, .titlebar { min-height: 28px; padding: 0 2px; margin: 0; } \
-             headerbar windowcontrols button, headerbar button { min-height: 22px; min-width: 22px; padding: 0 4px; margin: 0; }",
+            ".termora-dynamic-island { \
+                background-color: rgba(30, 30, 34, 0.92); \
+                border-radius: 999px; \
+                padding: 4px 8px; \
+                box-shadow: 0 4px 16px rgba(0,0,0,0.35); \
+             } \
+             .termora-dynamic-island .island-btn { \
+                min-height: 24px; min-width: 24px; padding: 2px; margin: 0; border-radius: 999px; \
+             } \
+             .termora-dynamic-island .island-btn:hover { background-color: rgba(255,255,255,0.12); } \
+             .termora-dynamic-island .island-btn.close:hover { background-color: rgba(220, 80, 80, 0.85); }",
         );
         gtk4::style_context_add_provider_for_display(
             &display,
