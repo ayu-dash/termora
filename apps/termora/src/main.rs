@@ -5,7 +5,7 @@
 
 use std::env;
 use std::time::Duration;
-use termora::config::SessionConfig;
+use termora::config::{AppConfig, SessionConfig};
 use termora::session::{SessionState, TerminalSession};
 
 fn print_session(session: &TerminalSession) {
@@ -18,8 +18,34 @@ fn print_session(session: &TerminalSession) {
     println!("cursor={:?}", session.engine.cursor());
 }
 
+fn print_usage() {
+    println!("Termora (early foundation, headless core)");
+    println!("Usage:");
+    println!("  termora                       Run headless core smoke test");
+    println!("  termora --smoke               Run headless core smoke test");
+    println!(
+        "  termora --cmd <shell command> Run command via PTY/session and print visible output"
+    );
+    println!("  termora --print-default-config Print default config as TOML");
+    println!("  termora --help                Show this help");
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
+
+    if args.first().map(String::as_str) == Some("--help")
+        || args.first().map(String::as_str) == Some("-h")
+    {
+        print_usage();
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("--print-default-config") {
+        let cfg = AppConfig::default();
+        print!("{}", cfg.to_toml_string()?);
+        return Ok(());
+    }
+
+    let app_cfg = AppConfig::load_default_path().unwrap_or_default();
 
     let config = if args.is_empty() || args == ["--smoke"] {
         SessionConfig {
@@ -27,7 +53,7 @@ fn main() -> anyhow::Result<()> {
                 "-lc".to_string(),
                 "printf 'TERMORA_READY\\n'; echo TERMORA_CORE_OK".to_string(),
             ],
-            ..SessionConfig::default()
+            ..SessionConfig::from_app_config(&app_cfg)
         }
     } else {
         let command = if args.first().map(String::as_str) == Some("--cmd") {
@@ -37,7 +63,7 @@ fn main() -> anyhow::Result<()> {
         };
         SessionConfig {
             args: vec!["-lc".to_string(), command],
-            ..SessionConfig::default()
+            ..SessionConfig::from_app_config(&app_cfg)
         }
     };
 
