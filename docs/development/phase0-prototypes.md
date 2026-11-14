@@ -31,6 +31,8 @@
 - Wayland run + X11 run (if available) and note differences
 **Evidence:** short notes in ADR-001, screenshots/logs only if useful, list of required system packages and API/version findings.
 
+**Status (2026-11-14):** blocked in current environment (no `pkg-config`, GTK4 dev packages not detected; Wayland session present). Requires verified system dependencies before compile/run spike.
+
 ### P0-B: PTY lifecycle (ADR-003, ADR-004)
 **Goal:** validate spawn, I/O, resize, and cleanup independent of GUI.
 - Spawn user shell (configurable command) attached to PTY
