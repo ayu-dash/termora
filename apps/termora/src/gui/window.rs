@@ -245,58 +245,60 @@ pub fn build_ui(app: &Application) {
     drag_source.set_actions(gdk::DragAction::COPY);
     let session_src = session_rc.clone();
     let selection_src = selection_rc.clone();
-    drag_source.connect_prepare(move |_src, _x, _y| {
-        let (text, can_drag_out) = {
+    let metrics_src = metrics.clone();
+    drag_source.connect_prepare(move |_src, x, y| {
+        let (text, from_selection) = {
             let sel = selection_src.borrow();
-            let can_drag_out = !sel.active && sel.normalized().is_some();
-            let text = if can_drag_out {
+            let has_completed_selection = !sel.active && sel.normalized().is_some();
+            if has_completed_selection {
                 let s = session_src.borrow();
-                selected_text(&s, &sel)
+                (selected_text(&s, &sel), true)
             } else {
-                None
-            };
-            (text, can_drag_out)
+                // Smart drag-out: infer path token/line under cursor when nothing is selected.
+                let s = session_src.borrow();
+                (text_at_point_for_path(x, y, &s, &metrics_src), false)
+            }
         };
-        if !can_drag_out {
-            return None;
-        }
+
         let text = text?;
         let paths = selected_existing_paths(&text);
-        let bytes_text = glib::Bytes::from_owned(text.clone().into_bytes());
-
-        if !paths.is_empty() {
-            let uri_text = paths_to_uri_list(&paths);
-            eprintln!(
-                "termora: drag-out {} path(s): {:?} -> {:?}",
-                paths.len(),
-                paths,
-                uri_text
-            );
-            // Prefer complete path info for text fallbacks (some targets use text instead of file URIs).
-            let full_paths_text = paths
-                .iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("\n");
-            let bytes_text_full = glib::Bytes::from_owned(full_paths_text.into_bytes());
-            let bytes_uri = glib::Bytes::from_owned(uri_text.into_bytes());
-
-            // Provide URI list and plain text (full paths) for external targets.
-            let providers = vec![
-                gdk::ContentProvider::for_bytes("text/uri-list", &bytes_uri),
-                gdk::ContentProvider::for_bytes("text/plain;charset=utf-8", &bytes_text_full),
-            ];
-            Some(gdk::ContentProvider::new_union(&providers))
-        } else {
-            eprintln!(
-                "termora: drag-out text selection (no existing file paths): {:?}",
-                text
-            );
-            Some(gdk::ContentProvider::for_bytes(
-                "text/plain;charset=utf-8",
-                &bytes_text,
-            ))
+        if paths.is_empty() {
+            if from_selection {
+                eprintln!(
+                    "termora: drag-out text selection (no existing file paths): {:?}",
+                    text
+                );
+                let bytes_text = glib::Bytes::from_owned(text.into_bytes());
+                return Some(gdk::ContentProvider::for_bytes(
+                    "text/plain;charset=utf-8",
+                    &bytes_text,
+                ));
+            }
+            // No selection and no resolvable path under cursor: allow normal selection gesture.
+            return None;
         }
+
+        let uri_text = paths_to_uri_list(&paths);
+        eprintln!(
+            "termora: drag-out {} path(s): {:?} -> {:?}",
+            paths.len(),
+            paths,
+            uri_text
+        );
+        // Prefer complete path info for text fallbacks (some targets use text instead of file URIs).
+        let full_paths_text = paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let bytes_text_full = glib::Bytes::from_owned(full_paths_text.into_bytes());
+        let bytes_uri = glib::Bytes::from_owned(uri_text.into_bytes());
+
+        let providers = vec![
+            gdk::ContentProvider::for_bytes("text/uri-list", &bytes_uri),
+            gdk::ContentProvider::for_bytes("text/plain;charset=utf-8", &bytes_text_full),
+        ];
+        Some(gdk::ContentProvider::new_union(&providers))
     });
     drawing_area.add_controller(drag_source);
 
@@ -357,6 +359,87 @@ fn point_to_cell(
     let col = col.clamp(0, (cols as i32).saturating_sub(1));
     let row = row.clamp(0, (rows as i32).saturating_sub(1));
     Some(CellPos { row, col })
+}
+
+fn text_at_point_for_path(
+    x: f64,
+    y: f64,
+    session: &TerminalSession,
+    metrics: &Rc<RefCell<CellMetrics>>,
+) -> Option<String> {
+    let m = metrics.borrow();
+    let (cols, rows) = session.engine.size();
+    if m.char_width <= 0.0 || m.line_height <= 0.0 || cols == 0 || rows == 0 {
+        return None;
+    }
+    let col = ((x / m.char_width).floor() as i32).clamp(0, cols.saturating_sub(1) as i32) as usize;
+    let row = ((y / m.line_height).floor() as i32).clamp(0, rows.saturating_sub(1) as i32) as usize;
+    drop(m);
+
+    let line = session.engine.viewport_line_text(row)?;
+    let chars: Vec<char> = line.chars().collect();
+    if chars.is_empty() {
+        return None;
+    }
+    let idx = col.min(chars.len().saturating_sub(1));
+
+    // 1) Try whitespace-delimited token around cursor (handles typical `ls` output).
+    if let Some(tok) = token_at_char_index(&chars, idx) {
+        let trimmed = tok
+            .trim()
+            .trim_matches(|c| c == '\'' || c == '"' || c == '`' || c == ',');
+        if !trimmed.is_empty() {
+            let candidate = trimmed.to_string();
+            if !selected_existing_paths(&candidate).is_empty() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    // 2) Try the full trimmed line (useful for absolute paths shown alone).
+    let trimmed_line = line
+        .trim()
+        .trim_matches(|c| c == '\'' || c == '"' || c == '`');
+    if !trimmed_line.is_empty() && !selected_existing_paths(trimmed_line).is_empty() {
+        return Some(trimmed_line.to_string());
+    }
+
+    None
+}
+
+fn token_at_char_index(chars: &[char], idx: usize) -> Option<String> {
+    if chars.is_empty() {
+        return None;
+    }
+    let mut i = idx.min(chars.len() - 1);
+    if chars[i].is_whitespace() {
+        // If on whitespace, look left then right for a nearby token.
+        if i > 0 && !chars[i - 1].is_whitespace() {
+            i -= 1;
+        } else {
+            let mut r = i + 1;
+            while r < chars.len() && chars[r].is_whitespace() {
+                r += 1;
+            }
+            if r >= chars.len() || chars[r].is_whitespace() {
+                return None;
+            }
+            i = r;
+        }
+    }
+    let mut start = i;
+    while start > 0 && !chars[start - 1].is_whitespace() {
+        start -= 1;
+    }
+    let mut end = i + 1;
+    while end < chars.len() && !chars[end].is_whitespace() {
+        end += 1;
+    }
+    if start >= end {
+        None
+    } else {
+        Some(chars[start..end].iter().collect())
+    }
 }
 
 fn selected_text(session: &TerminalSession, selection: &Selection) -> Option<String> {
