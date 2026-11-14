@@ -750,7 +750,9 @@ fn draw_terminal(
     metrics: &Rc<RefCell<CellMetrics>>,
     selection: &Rc<RefCell<Selection>>,
 ) {
-    // Terminal content is inside a unified rounded frame; fill the drawing area.
+    // Clip to bottom-rounded corners to match the window frame.
+    rounded_rect_bottom(cr, 0.0, 0.0, width as f64, height as f64, 12.0);
+    cr.clip();
     cr.set_source_rgb(0.07, 0.07, 0.09);
     cr.rectangle(0.0, 0.0, width as f64, height as f64);
     let _ = cr.fill();
@@ -819,6 +821,24 @@ fn draw_terminal(
         }
     }
     let _ = (cols, width, height);
+}
+
+fn rounded_rect_bottom(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    if r <= 0.0 {
+        cr.rectangle(x, y, w, h);
+        return;
+    }
+    let pi = std::f64::consts::PI;
+    cr.new_sub_path();
+    cr.move_to(x, y);
+    cr.line_to(x + w, y);
+    cr.line_to(x + w, y + h - r);
+    cr.arc(x + w - r, y + h - r, r, 0.0, pi / 2.0);
+    cr.line_to(x + r, y + h);
+    cr.arc(x + r, y + h - r, r, pi / 2.0, pi);
+    cr.line_to(x, y);
+    cr.close_path();
 }
 
 fn keyval_to_bytes(keyval: gtk4::gdk::Key, modifier: gtk4::gdk::ModifierType) -> Vec<u8> {
