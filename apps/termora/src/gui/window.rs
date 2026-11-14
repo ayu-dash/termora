@@ -1,8 +1,10 @@
 use crate::config::{AppConfig, SessionConfig};
 use crate::session::TerminalSession;
+use crate::shell::quote_posix_shell_paths;
 use glib::ControlFlow;
+use gtk4::gdk;
 use gtk4::prelude::*;
-use gtk4::{Application, ApplicationWindow, Box as GtkBox, DrawingArea, Orientation};
+use gtk4::{Application, ApplicationWindow, Box as GtkBox, DrawingArea, DropTarget, Orientation};
 use pango::FontDescription;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -95,6 +97,38 @@ pub fn build_ui(app: &Application) {
             }
         }
     });
+
+    // Drag and drop: insert file paths as safely quoted text (no execution).
+    // Accept dropped URI lists (common for file managers) as plain text.
+    let drop_target = DropTarget::new(glib::types::Type::STRING, gdk::DragAction::COPY);
+    let session_drop = session_rc.clone();
+    drop_target.connect_drop(move |_target, value, _x, _y| {
+        let Ok(text) = value.get::<String>() else {
+            return false;
+        };
+        let paths: Vec<String> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .filter_map(|line| {
+                // Parse file URIs (e.g. file:///path%20with%20spaces) into local paths.
+                if let Ok((path, _hostname)) = glib::filename_from_uri(line) {
+                    Some(path.to_string_lossy().into_owned())
+                } else {
+                    line.strip_prefix("file:").map(|rest| rest.to_string())
+                }
+            })
+            .collect();
+        if paths.is_empty() {
+            return false;
+        }
+        let quoted = quote_posix_shell_paths(paths.iter().map(|s| s.as_str()));
+        if let Ok(mut s) = session_drop.try_borrow_mut() {
+            let _ = s.write(quoted.as_bytes());
+        }
+        true
+    });
+    drawing_area.add_controller(drop_target);
 
     let container = GtkBox::new(Orientation::Vertical, 0);
     container.append(&drawing_area);
