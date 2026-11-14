@@ -608,7 +608,18 @@ fn create_pane(
     let pane_box = GtkBox::new(Orientation::Vertical, 0);
     pane_box.set_hexpand(true);
     pane_box.set_vexpand(true);
+    pane_box.add_css_class("termora-pane");
     pane_box.append(&drawing_area);
+
+    // Visual focus indicator for split panes.
+    let pane_box_focus = pane_box.clone();
+    drawing_area.connect_has_focus_notify(move |da| {
+        if da.has_focus() {
+            pane_box_focus.add_css_class("pane-focused");
+        } else {
+            pane_box_focus.remove_css_class("pane-focused");
+        }
+    });
 
     Some(Pane {
         widget: pane_box,
@@ -742,6 +753,8 @@ pub fn build_ui(app: &Application) {
                 opacity: 1; \
              }} \
              .termora-surface {{ background-color: transparent; }} \
+             .termora-pane {{ border: 1px solid transparent; border-radius: 6px; }} \
+             .termora-pane.pane-focused {{ border-color: rgba(122, 162, 247, 0.85); }} \
              .termora-dynamic-island {{ \
                 background: transparent; background-image: none; \
                 border-radius: 0; \
