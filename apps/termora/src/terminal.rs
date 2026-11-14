@@ -183,8 +183,7 @@ impl TerminalEngine {
         if viewport_row >= self.size.rows {
             return None;
         }
-        let display_offset = self.term.grid().display_offset() as i32;
-        let line = Line(viewport_row as i32 - display_offset);
+        let line = self.viewport_to_grid_line(viewport_row)?;
         let mut s = String::with_capacity(self.size.cols);
         for col in 0..self.size.cols {
             let c = self.term.grid()[line][Column(col)].c;
@@ -193,11 +192,34 @@ impl TerminalEngine {
         Some(s.trim_end().to_string())
     }
 
-    pub fn cell_char(&self, line: usize, col: usize) -> Option<char> {
-        if line >= self.size.rows || col >= self.size.cols {
+    /// Maps a viewport row (0 = top of current view) to a grid line.
+    pub fn viewport_to_grid_line(&self, viewport_row: usize) -> Option<Line> {
+        if viewport_row >= self.size.rows {
             return None;
         }
-        let c = self.term.grid()[Line(line as i32)][Column(col)].c;
+        let display_offset = self.term.grid().display_offset() as i32;
+        Some(Line(viewport_row as i32 - display_offset))
+    }
+
+    /// Character at a viewport cell (0-based viewport row/col), accounting for scrollback offset.
+    pub fn cell_char(&self, line: usize, col: usize) -> Option<char> {
+        let grid_line = self.viewport_to_grid_line(line)?;
+        self.grid_cell_char(grid_line.0, col)
+    }
+
+    /// Character at an absolute grid line/column (grid line as in alacritty, can be negative in history).
+    pub fn grid_cell_char(&self, grid_line: i32, col: usize) -> Option<char> {
+        if col >= self.size.cols {
+            return None;
+        }
+        let point_line = Line(grid_line);
+        // Basic bounds: line must be within scrollback/history and screen.
+        let history = self.term.grid().history_size() as i32;
+        let bottom = self.size.rows as i32 - 1;
+        if grid_line < -history || grid_line > bottom {
+            return None;
+        }
+        let c = self.term.grid()[point_line][Column(col)].c;
         Some(if c == '\0' { ' ' } else { c })
     }
 

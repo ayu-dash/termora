@@ -16,8 +16,10 @@ use std::time::Duration;
 
 const CONTENT_PADDING_X: f64 = 12.0;
 
+/// A position in terminal grid/content coordinates (stable across viewport scroll).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CellPos {
+    /// Absolute grid line (negative = scrollback history above visible top).
     row: i32,
     col: i32,
 }
@@ -46,20 +48,20 @@ impl Selection {
         }
     }
 
-    fn contains(&self, row: i32, col: i32) -> bool {
+    fn contains_grid(&self, grid_row: i32, col: i32) -> bool {
         let Some((s, e)) = self.normalized() else {
             return false;
         };
-        if row < s.row || row > e.row {
+        if grid_row < s.row || grid_row > e.row {
             return false;
         }
         if s.row == e.row {
             return col >= s.col && col <= e.col;
         }
-        if row == s.row {
+        if grid_row == s.row {
             return col >= s.col;
         }
-        if row == e.row {
+        if grid_row == e.row {
             return col <= e.col;
         }
         true
@@ -183,7 +185,7 @@ pub fn build_ui(app: &Application) {
         if let Ok(mut sel) = selection_drag_begin.try_borrow_mut() {
             let inside_existing = pos
                 .zip(sel.normalized())
-                .is_some_and(|(p, _)| sel.contains(p.row, p.col));
+                .is_some_and(|(p, _)| sel.contains_grid(p.row, p.col));
             if inside_existing {
                 // Preserve selection for drag-out; do not start a new selection range.
                 sel.active = false;
@@ -524,16 +526,20 @@ fn point_to_cell(
     session: &Rc<RefCell<TerminalSession>>,
 ) -> Option<CellPos> {
     let m = metrics.borrow();
-    let (cols, rows) = session.borrow().engine.size();
+    let sess = session.borrow();
+    let (cols, rows) = sess.engine.size();
     if m.char_width <= 0.0 || m.line_height <= 0.0 {
         return None;
     }
     let x = (x - CONTENT_PADDING_X).max(0.0);
     let col = (x / m.char_width).floor() as i32;
-    let row = (y / m.line_height).floor() as i32;
+    let viewport_row = (y / m.line_height).floor() as i32;
     let col = col.clamp(0, (cols as i32).saturating_sub(1));
-    let row = row.clamp(0, (rows as i32).saturating_sub(1));
-    Some(CellPos { row, col })
+    let viewport_row = viewport_row.clamp(0, (rows as i32).saturating_sub(1));
+    let display_offset = sess.engine.display_offset() as i32;
+    // Convert viewport row to absolute grid line (stable across scrollback scrolling).
+    let grid_row = viewport_row - display_offset;
+    Some(CellPos { row: grid_row, col })
 }
 
 fn text_at_point_for_path(
@@ -636,28 +642,28 @@ fn token_at_char_index(chars: &[char], idx: usize) -> Option<String> {
 
 fn selected_text(session: &TerminalSession, selection: &Selection) -> Option<String> {
     let (s, e) = selection.normalized()?;
-    let (cols, rows) = session.engine.size();
-    if cols == 0 || rows == 0 {
+    let (cols, _rows) = session.engine.size();
+    if cols == 0 {
         return None;
     }
     let mut out = String::new();
-    for r in s.row..=e.row {
-        if r < 0 || r >= rows as i32 {
-            continue;
-        }
-        let row = r as usize;
-        let c_start = if r == s.row { s.col.max(0) as usize } else { 0 };
-        let c_end = if r == e.row {
+    for grid_row in s.row..=e.row {
+        let c_start = if grid_row == s.row {
+            s.col.max(0) as usize
+        } else {
+            0
+        };
+        let c_end = if grid_row == e.row {
             e.col.max(0) as usize
         } else {
             cols.saturating_sub(1) as usize
         };
         for c in c_start..=c_end.min(cols.saturating_sub(1) as usize) {
-            if let Some(ch) = session.engine.cell_char(row, c) {
+            if let Some(ch) = session.engine.grid_cell_char(grid_row, c) {
                 out.push(ch);
             }
         }
-        if r != e.row {
+        if grid_row != e.row {
             // Trim trailing spaces per intermediate line for cleaner text.
             while out.ends_with(' ') {
                 out.pop();
@@ -892,8 +898,9 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
             }
 
             // Selection highlight: tint per selected cell.
+            let grid_row = r as i32 - display_offset as i32;
             for cc in c..(c + cell_w_units).min(cols) {
-                if sel.contains(r as i32, cc as i32) {
+                if sel.contains_grid(grid_row, cc as i32) {
                     cr.set_source_rgba(0.25, 0.45, 0.85, 0.30);
                     cr.rectangle(CONTENT_PADDING_X + cc as f64 * m_w, y, m_w, m_h);
                     let _ = cr.fill();
