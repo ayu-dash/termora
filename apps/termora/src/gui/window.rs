@@ -10,7 +10,6 @@ use gtk4::{
 };
 use pango::FontDescription;
 use std::cell::RefCell;
-use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -242,18 +241,19 @@ pub fn build_ui(app: &Application) {
             let s = session_src.borrow();
             selected_text(&s, &sel)
         }?;
-        let uri_text = selected_paths_as_uri_list(&text);
-        if let Some(uri_text) = uri_text {
-            // Provide both plain text and URI list for better compatibility (e.g. web file uploads).
-            let bytes_text = glib::Bytes::from_owned(text.into_bytes());
+        let paths = selected_existing_paths(&text);
+        let bytes_text = glib::Bytes::from_owned(text.clone().into_bytes());
+
+        if !paths.is_empty() {
+            let uri_text = paths_to_uri_list(&paths);
             let bytes_uri = glib::Bytes::from_owned(uri_text.into_bytes());
-            let content = gdk::ContentProvider::new_union(&[
+
+            let providers = vec![
                 gdk::ContentProvider::for_bytes("text/plain;charset=utf-8", &bytes_text),
                 gdk::ContentProvider::for_bytes("text/uri-list", &bytes_uri),
-            ]);
-            Some(content)
+            ];
+            Some(gdk::ContentProvider::new_union(&providers))
         } else {
-            let bytes_text = glib::Bytes::from_owned(text.into_bytes());
             Some(gdk::ContentProvider::for_bytes(
                 "text/plain;charset=utf-8",
                 &bytes_text,
@@ -359,14 +359,13 @@ fn selected_text(session: &TerminalSession, selection: &Selection) -> Option<Str
     }
 }
 
-fn selected_paths_as_uri_list(text: &str) -> Option<String> {
-    let mut uris: Vec<String> = Vec::new();
+fn selected_existing_paths(text: &str) -> Vec<std::path::PathBuf> {
+    let mut paths = Vec::new();
     for raw in text.lines() {
         let line = raw.trim().trim_matches(|c| c == '\'' || c == '"');
         if line.is_empty() {
             continue;
         }
-        // Accept obvious paths/URIs.
         let candidate = if line.starts_with("file://")
             || line.starts_with('/')
             || line.starts_with("~/")
@@ -388,25 +387,35 @@ fn selected_paths_as_uri_list(text: &str) -> Option<String> {
                 continue;
             }
         } else {
-            candidate.clone()
+            candidate
         };
 
-        let path = Path::new(&path_str);
+        let path = std::path::PathBuf::from(path_str);
         if path.exists() {
-            if let Ok(uri) = glib::filename_to_uri(path, None) {
-                uris.push(uri.to_string());
-            } else {
-                // Fallback: construct file URI manually.
-                uris.push(format!("file://{}", path_str.replace(' ', "%20")));
-            }
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+fn paths_to_uri_list(paths: &[std::path::PathBuf]) -> String {
+    let mut uris = Vec::new();
+    for path in paths {
+        if let Ok(uri) = glib::filename_to_uri(path, None) {
+            uris.push(uri.to_string());
+        } else {
+            let p = path.to_string_lossy();
+            uris.push(format!("file://{}", p.replace(' ', "%20")));
         }
     }
     if uris.is_empty() {
-        None
+        String::new()
     } else {
-        Some(uris.join("\r\n") + "\r\n")
+        uris.join("\r\n") + "\r\n"
     }
 }
+
+/* GdkFileList provider omitted: type access varies across bindings; text/uri-list is provided for compatibility. */
 
 fn insert_paths(session: &Rc<RefCell<TerminalSession>>, paths: &[String]) {
     let quoted = quote_posix_shell_paths(paths.iter().map(|s| s.as_str()));
