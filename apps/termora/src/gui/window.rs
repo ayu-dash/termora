@@ -357,6 +357,19 @@ pub fn build_ui(app: &Application) {
     header.add_css_class("flat");
     window.set_titlebar(Some(&header));
 
+    if let Some(display) = gdk::Display::default() {
+        let provider = gtk4::CssProvider::new();
+        provider.load_from_data(
+            "headerbar, .titlebar { min-height: 28px; padding: 0 2px; margin: 0; } \
+             headerbar windowcontrols button, headerbar button { min-height: 22px; min-width: 22px; padding: 0 4px; margin: 0; }",
+        );
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+
     window.present();
     drawing_area.grab_focus();
 }
