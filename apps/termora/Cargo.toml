@@ -5,8 +5,14 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Termora — Linux terminal emulator (bootstrap)"
+description = "Termora — Linux terminal emulator"
 publish = false
 
 [dependencies]
-# Intentionally empty: GUI/terminal/PTY dependencies will be added after Phase 0 evaluation (ADRs).
+alacritty_terminal.workspace = true
+portable-pty.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# (add as needed)

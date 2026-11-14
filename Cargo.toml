@@ -12,4 +12,8 @@ repository = "https://example.invalid/termora"
 rust-version = "1.75"
 
 [workspace.dependencies]
-# Add dependencies only when evaluated and required (see docs/decisions).
+# Core dependencies (prototyped; see ADR-002/003/004 for evaluation status)
+alacritty_terminal = "0.26.0"
+portable-pty = "0.9.0"
+anyhow = "1.0"
+thiserror = "1.0"

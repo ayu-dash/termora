@@ -2,17 +2,18 @@
 
 > *Forge your workflow. Expand your terminal.*
 
-**Status:** Phase 0 (research & architecture bootstrap) — **pre-alpha, no runnable terminal emulator yet.**
+**Status:** Early Phase 1 foundation — **pre-alpha, headless terminal core only (no GUI yet).**
 
-Termora is a planned modern, modular Linux terminal emulator written in Rust. This repository is currently in the bootstrap/planning stage: architecture and engineering foundations are being established before feature implementation.
+Termora is a modern, modular Linux terminal emulator written in Rust. The repository currently includes an initial headless core (PTY + terminal engine adapter + session coordination) alongside architecture/planning artifacts; GTK desktop UI and full terminal UX are not implemented yet.
 
 ## Vision
 Build a correct, compatible, responsive, secure, and extensible Linux terminal emulator with native desktop integration, designed to stand on its own and (later) serve as a foundation for external integrations.
 
 ## Current repository state
-- `AGENTS.md` — engineering guidelines for contributors/agents
-- `DESIGN.md` — baseline architecture and product design
-- Initial workspace and documentation skeleton (Phase 0)
+- `apps/termora` — core modules (`config`, `pty`, `terminal`, `session`) and a headless smoke run (`cargo run -p termora`)
+- `docs/` — architecture, ADRs (001–009), development/testing docs, prototype notes
+- `prototypes/` — isolated Phase 0 spikes (PTY/engine/GTK placeholders & evidence)
+- `AGENTS.md`, `DESIGN.md` — engineering and design baselines
 
 ## Priorities (in order)
 1. Terminal emulation correctness and interactive CLI compatibility
@@ -28,7 +29,7 @@ Build a correct, compatible, responsive, secure, and extensible Linux terminal e
 - From-scratch VT/ANSI parser without strong justification
 - Claiming Wayland/X11/GPU/protocol/app compatibility without implementation and tests
 
-## Build (bootstrap)
+## Build & run (current)
 Requires a Rust toolchain (`rustup`, stable).
 
 ```bash
@@ -36,10 +37,10 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo check --workspace --all-features
 cargo test --workspace --all-features
-cargo run -p termora
+cargo run -p termora   # headless core smoke test (spawns shell, verifies engine output)
 ```
 
-> System dependencies (e.g. GTK4 development packages) will be documented once the GUI stack is finalized (ADR-001).
+> **Note:** this does not launch a GUI terminal window yet. GTK4/system dependencies and desktop integration will be documented and integrated as ADR-001/GUI work progresses (blocked in some environments pending verified packages).
 
 ## Documentation
 - [DESIGN.md](DESIGN.md) — design and architecture baseline
