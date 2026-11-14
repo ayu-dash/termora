@@ -310,12 +310,15 @@ pub fn build_ui(app: &Application) {
     let drawing_drag_end = drawing_area.clone();
     let drag_last_end = drag_last_pos.clone();
     let drag_timer_end = drag_timer.clone();
-    drag_gesture.connect_drag_end(move |_gesture, _off_x, _off_y| {
+    drag_gesture.connect_drag_end(move |_gesture, off_x, off_y| {
         if let Ok(mut sel) = selection_drag_end.try_borrow_mut() {
             let was_active = sel.active;
             sel.active = false;
-            // Clear empty selection (click without drag) when creating a new selection.
-            if was_active && sel.anchor == sel.end {
+            let click_without_drag = off_x.abs() < 2.0 && off_y.abs() < 2.0;
+            // A plain click (no drag) should clear selection.
+            // - clicking inside existing selection: deselect
+            // - clicking elsewhere: cancel the empty selection started on press
+            if click_without_drag || (was_active && sel.anchor == sel.end) {
                 sel.clear();
             }
         }
