@@ -1,0 +1,11 @@
+[package]
+name = "engine-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# Example candidates (evaluate before use):
+# alacritty_terminal = "<verify-version>"
+# vte = "<verify-version>"
+# anyhow = "<verify-version>"

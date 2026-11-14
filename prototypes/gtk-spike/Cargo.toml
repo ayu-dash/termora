@@ -1,0 +1,10 @@
+[package]
+name = "gtk-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# Example candidates (evaluate before use, system deps required):
+# gtk = { version = "<verify-version>", package = "gtk4" }
+# anyhow = "<verify-version>"

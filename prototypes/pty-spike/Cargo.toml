@@ -1,0 +1,10 @@
+[package]
+name = "pty-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# Example candidates (evaluate before use):
+# portable-pty = "<verify-version>"
+# anyhow = "<verify-version>"
