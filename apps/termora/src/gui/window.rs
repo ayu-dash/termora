@@ -13,6 +13,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+const CONTENT_PADDING_X: f64 = 12.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CellPos {
     row: i32,
@@ -231,7 +233,8 @@ pub fn build_ui(app: &Application) {
             let m = metrics_resize.borrow();
             (m.char_width.max(1.0), m.line_height.max(1.0))
         };
-        let cols = ((width as f64) / cw).floor().max(2.0) as u16;
+        let usable_width = (width as f64 - CONTENT_PADDING_X * 2.0).max(cw);
+        let cols = (usable_width / cw).floor().max(2.0) as u16;
         let rows = ((height as f64) / lh).floor().max(2.0) as u16;
         if let Ok(mut s) = session_resize.try_borrow_mut() {
             let (cur_c, cur_r) = s.engine.size();
@@ -342,7 +345,7 @@ pub fn build_ui(app: &Application) {
 
     // Reserve top area for floating controls so terminal text is not covered.
     let top_spacer = GtkBox::new(Orientation::Horizontal, 0);
-    top_spacer.set_size_request(-1, 28);
+    top_spacer.set_size_request(-1, 24);
     top_spacer.add_css_class("termora-top-inset");
     let content_box = GtkBox::new(Orientation::Vertical, 0);
     content_box.add_css_class("termora-surface-frame");
@@ -379,8 +382,8 @@ pub fn build_ui(app: &Application) {
     controls_handle.set_child(Some(&controls_pill));
     controls_handle.set_halign(gtk4::Align::End);
     controls_handle.set_valign(gtk4::Align::Start);
-    controls_handle.set_margin_top(10);
-    controls_handle.set_margin_end(12);
+    controls_handle.set_margin_top(5);
+    controls_handle.set_margin_end(10);
     overlay.add_overlay(&controls_handle);
 
     let window = ApplicationWindow::builder()
@@ -471,6 +474,7 @@ fn point_to_cell(
     if m.char_width <= 0.0 || m.line_height <= 0.0 {
         return None;
     }
+    let x = (x - CONTENT_PADDING_X).max(0.0);
     let col = (x / m.char_width).floor() as i32;
     let row = (y / m.line_height).floor() as i32;
     let col = col.clamp(0, (cols as i32).saturating_sub(1));
@@ -489,6 +493,7 @@ fn text_at_point_for_path(
     if m.char_width <= 0.0 || m.line_height <= 0.0 || cols == 0 || rows == 0 {
         return None;
     }
+    let x = (x - CONTENT_PADDING_X).max(0.0);
     let col = ((x / m.char_width).floor() as i32).clamp(0, cols.saturating_sub(1) as i32) as usize;
     let row = ((y / m.line_height).floor() as i32).clamp(0, rows.saturating_sub(1) as i32) as usize;
     drop(m);
@@ -795,7 +800,7 @@ fn draw_terminal(
             let c_end = cols.saturating_sub(1) as usize;
             for c in c_start..=c_end {
                 if sel.contains(r as i32, c as i32) {
-                    let x = c as f64 * m_w;
+                    let x = CONTENT_PADDING_X + c as f64 * m_w;
                     let y = r as f64 * m_h;
                     cr.set_source_rgba(0.25, 0.45, 0.75, 0.45);
                     cr.rectangle(x, y, m_w, m_h);
@@ -808,7 +813,7 @@ fn draw_terminal(
             layout.set_text(&line);
             let y = r as f64 * m_h;
             cr.set_source_rgb(0.92, 0.92, 0.92);
-            cr.move_to(0.0, y);
+            cr.move_to(CONTENT_PADDING_X, y);
             pangocairo::functions::show_layout(cr, &layout);
         }
     }
@@ -817,7 +822,7 @@ fn draw_terminal(
     if s.engine.display_offset() == 0 {
         let (cur_line, cur_col) = s.engine.cursor();
         if cur_line >= 0 && (cur_line as usize) < rows as usize && cur_col < cols as usize {
-            let x = cur_col as f64 * m_w;
+            let x = CONTENT_PADDING_X + cur_col as f64 * m_w;
             let y = cur_line as f64 * m_h;
             cr.set_source_rgba(0.9, 0.9, 0.9, 0.7);
             cr.rectangle(x, y, m_w.max(2.0), m_h.max(2.0));
