@@ -267,6 +267,7 @@ fn create_pane(
                         if let Some(new_pane) =
                             create_pane(&app_cfg_for_key, &palette_for_key, &split_for_key)
                         {
+                            let focus_da = new_pane.drawing_area.clone();
                             if let Ok(mut st) = split_for_key.try_borrow_mut() {
                                 let paned = gtk4::Paned::new(Orientation::Horizontal);
                                 paned.set_hexpand(true);
@@ -282,8 +283,8 @@ fn create_pane(
                                 st.first_container = Some(st.main_pane_container.clone());
                                 st.second_container = Some(new_pane.widget.clone());
                                 st.split_orientation = Some(Orientation::Horizontal);
-                                new_pane.drawing_area.grab_focus();
                             }
+                            focus_da.grab_focus();
                         }
                     }
                     return glib::Propagation::Stop;
@@ -298,6 +299,7 @@ fn create_pane(
                         if let Some(new_pane) =
                             create_pane(&app_cfg_for_key, &palette_for_key, &split_for_key)
                         {
+                            let focus_da = new_pane.drawing_area.clone();
                             if let Ok(mut st) = split_for_key.try_borrow_mut() {
                                 let paned = gtk4::Paned::new(Orientation::Vertical);
                                 paned.set_hexpand(true);
@@ -313,8 +315,8 @@ fn create_pane(
                                 st.first_container = Some(st.main_pane_container.clone());
                                 st.second_container = Some(new_pane.widget.clone());
                                 st.split_orientation = Some(Orientation::Vertical);
-                                new_pane.drawing_area.grab_focus();
                             }
+                            focus_da.grab_focus();
                         }
                     }
                     return glib::Propagation::Stop;
