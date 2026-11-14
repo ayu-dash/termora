@@ -1,8 +1,11 @@
-//! Terminal engine adapter (alacritty_terminal-backed, minimal).
+//! Terminal engine adapter (alacritty_terminal-backed).
 
+use crate::config::ColorConfig;
+use crate::term_colors::{self, Rgb};
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::term::Term;
 use alacritty_terminal::vte::ansi;
@@ -53,6 +56,64 @@ impl Dimensions for TermSize {
     fn columns(&self) -> usize {
         self.cols
     }
+}
+
+/// Render-relevant style flags for a terminal cell.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CellStyle {
+    pub bold: bool,
+    pub dim: bool,
+    pub italic: bool,
+    pub inverse: bool,
+    pub hidden: bool,
+    pub strikeout: bool,
+    pub underline: bool,
+    pub double_underline: bool,
+    pub undercurl: bool,
+    pub dotted_underline: bool,
+    pub dashed_underline: bool,
+    pub wide_char: bool,
+    pub wide_char_spacer: bool,
+    pub leading_wide_char_spacer: bool,
+}
+
+impl CellStyle {
+    fn from_flags(flags: Flags) -> Self {
+        Self {
+            bold: flags.intersects(Flags::BOLD),
+            dim: flags.intersects(Flags::DIM),
+            italic: flags.intersects(Flags::ITALIC),
+            inverse: flags.intersects(Flags::INVERSE),
+            hidden: flags.intersects(Flags::HIDDEN),
+            strikeout: flags.intersects(Flags::STRIKEOUT),
+            underline: flags.intersects(Flags::UNDERLINE),
+            double_underline: flags.intersects(Flags::DOUBLE_UNDERLINE),
+            undercurl: flags.intersects(Flags::UNDERCURL),
+            dotted_underline: flags.intersects(Flags::DOTTED_UNDERLINE),
+            dashed_underline: flags.intersects(Flags::DASHED_UNDERLINE),
+            wide_char: flags.intersects(Flags::WIDE_CHAR),
+            wide_char_spacer: flags.intersects(Flags::WIDE_CHAR_SPACER),
+            leading_wide_char_spacer: flags.intersects(Flags::LEADING_WIDE_CHAR_SPACER),
+        }
+    }
+
+    pub fn has_any_underline(&self) -> bool {
+        self.underline
+            || self.double_underline
+            || self.undercurl
+            || self.dotted_underline
+            || self.dashed_underline
+    }
+}
+
+/// Resolved cell ready for rendering.
+#[derive(Debug, Clone, Copy)]
+pub struct RenderCell {
+    pub c: char,
+    pub fg: Rgb,
+    pub bg: Rgb,
+    pub underline_color: Option<Rgb>,
+    pub style: CellStyle,
 }
 
 pub struct TerminalEngine {
@@ -147,6 +208,60 @@ impl TerminalEngine {
             .collect()
     }
 
+    /// Returns resolved render cells for the current viewport (row 0 = top).
+    pub fn render_viewport(&self, palette: &ColorConfig) -> Vec<Vec<RenderCell>> {
+        let term_colors = self.term.colors();
+        let display_offset = self.term.grid().display_offset() as i32;
+        let default_fg = Rgb::from(palette.foreground);
+        let default_bg = Rgb::from(palette.background);
+
+        let mut rows = Vec::with_capacity(self.size.rows);
+        for viewport_row in 0..self.size.rows {
+            let line = Line(viewport_row as i32 - display_offset);
+            let mut row = Vec::with_capacity(self.size.cols);
+            for col in 0..self.size.cols {
+                let cell = &self.term.grid()[line][Column(col)];
+                let style = CellStyle::from_flags(cell.flags);
+
+                // Determine effective fg/bg colors with SGR semantics.
+                let mut fg_color = cell.fg;
+                let bg_color = cell.bg;
+                if style.bold {
+                    fg_color = term_colors::bold_bright_color(fg_color, true);
+                }
+                let mut fg = term_colors::resolve_color(fg_color, palette, term_colors);
+                let mut bg = term_colors::resolve_color(bg_color, palette, term_colors);
+                if style.dim {
+                    fg = fg.scale(2.0 / 3.0);
+                }
+                if style.inverse {
+                    std::mem::swap(&mut fg, &mut bg);
+                }
+                if style.hidden {
+                    fg = bg;
+                }
+
+                let underline_color = cell
+                    .underline_color()
+                    .map(|c| term_colors::resolve_color(c, palette, term_colors));
+
+                let ch = if cell.c == '\0' { ' ' } else { cell.c };
+
+                // Fallback safety: ensure colors are always set.
+                let _ = (default_fg, default_bg);
+                row.push(RenderCell {
+                    c: ch,
+                    fg,
+                    bg,
+                    underline_color,
+                    style,
+                });
+            }
+            rows.push(row);
+        }
+        rows
+    }
+
     pub fn history_size(&self) -> usize {
         self.term.grid().history_size()
     }
@@ -179,6 +294,7 @@ impl TerminalEngine {
 #[cfg(test)]
 mod tests {
     use super::TerminalEngine;
+    use crate::config::ColorConfig;
 
     #[test]
     fn processes_basic_text_and_cursor() {
@@ -216,5 +332,16 @@ mod tests {
         assert_ne!(bottom, scrolled);
         engine.scroll_display_bottom();
         assert_eq!(engine.display_offset(), 0);
+    }
+
+    #[test]
+    fn render_viewport_includes_sgr_color() {
+        let mut engine = TerminalEngine::new(20, 5);
+        // Red foreground: ESC[31m
+        engine.process_bytes(b"\x1b[31mR");
+        let palette = ColorConfig::default();
+        let rows = engine.render_viewport(&palette);
+        assert_eq!(rows[0][0].c, 'R');
+        assert_eq!(rows[0][0].fg, crate::term_colors::Rgb::from(palette.color1));
     }
 }

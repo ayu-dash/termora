@@ -1,6 +1,7 @@
-use crate::config::{AppConfig, SessionConfig};
+use crate::config::{AppConfig, ColorConfig, SessionConfig};
 use crate::session::TerminalSession;
 use crate::shell::quote_posix_shell_paths;
+use crate::term_colors::Rgb;
 use glib::ControlFlow;
 use gtk4::gdk;
 use gtk4::prelude::*;
@@ -8,7 +9,7 @@ use gtk4::{
     Application, ApplicationWindow, Box as GtkBox, DragSource, DrawingArea, DropTarget,
     GestureDrag, Orientation,
 };
-use pango::FontDescription;
+use pango::{AttrColor, AttrInt, AttrList, FontDescription, Underline, Weight};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -71,17 +72,21 @@ struct CellMetrics {
     line_height: f64,
 }
 
-#[derive(Clone, Copy)]
-struct ThemeColors {
-    bg: (f64, f64, f64),
-    fg: (f64, f64, f64),
-    cursor: (f64, f64, f64, f64),
-    selection: (f64, f64, f64, f64),
+struct DrawContext<'a> {
+    session: &'a Rc<RefCell<TerminalSession>>,
+    metrics: &'a Rc<RefCell<CellMetrics>>,
+    selection: &'a Rc<RefCell<Selection>>,
+    palette: &'a ColorConfig,
+    font_family: &'a str,
+    font_size: f32,
 }
 
 pub fn build_ui(app: &Application) {
     let app_cfg = AppConfig::load_default_path().unwrap_or_default();
     let session_cfg = SessionConfig::from_app_config(&app_cfg);
+    let palette = app_cfg.colors.clone();
+    let font_family = app_cfg.font.family.clone();
+    let font_size = app_cfg.font.size;
 
     let session = match TerminalSession::spawn(session_cfg) {
         Ok(s) => s,
@@ -103,21 +108,23 @@ pub fn build_ui(app: &Application) {
     }));
     let session_rc = Rc::new(RefCell::new(session));
     let selection_rc = Rc::new(RefCell::new(Selection::default()));
+    let palette_rc = Rc::new(palette);
 
     let metrics_draw = metrics.clone();
     let session_draw = session_rc.clone();
     let selection_draw = selection_rc.clone();
-    drawing_area.set_draw_func(move |area, cr, width, height| {
-        let theme = theme_colors_for(area);
-        draw_terminal(
-            cr,
-            width,
-            height,
-            &session_draw,
-            &metrics_draw,
-            &selection_draw,
-            theme,
-        );
+    let palette_draw = palette_rc.clone();
+    let font_family_draw = font_family.clone();
+    drawing_area.set_draw_func(move |_area, cr, width, height| {
+        let ctx = DrawContext {
+            session: &session_draw,
+            metrics: &metrics_draw,
+            selection: &selection_draw,
+            palette: &palette_draw,
+            font_family: &font_family_draw,
+            font_size,
+        };
+        draw_terminal(cr, width, height, &ctx);
     });
 
     // Keyboard input -> PTY (and copy selection shortcut).
@@ -366,7 +373,7 @@ pub fn build_ui(app: &Application) {
     overlay.add_css_class("termora-overlay-root");
     overlay.set_child(Some(&content_box));
 
-    // "Dynamic island" style floating window controls at top-right.
+    // Traffic light style floating window controls at top-right.
     let controls_pill = GtkBox::new(Orientation::Horizontal, 4);
     controls_pill.add_css_class("termora-dynamic-island");
 
@@ -387,7 +394,7 @@ pub fn build_ui(app: &Application) {
     controls_pill.append(&maximize_btn);
     controls_pill.append(&close_btn);
 
-    // Allow dragging the window via the floating pill area.
+    // Allow dragging the window via the floating controls area.
     let controls_handle = gtk4::WindowHandle::new();
     controls_handle.set_child(Some(&controls_pill));
     controls_handle.set_halign(gtk4::Align::End);
@@ -428,13 +435,8 @@ pub fn build_ui(app: &Application) {
     });
 
     if let Some(display) = gdk::Display::default() {
-        let theme = theme_colors_for(&drawing_area);
-        let bg_css = format!(
-            "rgb({},{},{})",
-            (theme.bg.0 * 255.0).round() as u8,
-            (theme.bg.1 * 255.0).round() as u8,
-            (theme.bg.2 * 255.0).round() as u8
-        );
+        let bg = Rgb::from(palette_rc.background);
+        let bg_css = format!("rgb({},{},{})", bg.r, bg.g, bg.b);
         let provider = gtk4::CssProvider::new();
         provider.load_from_data(&format!(
             "window.termora-window, window.termora-window.background {{ \
@@ -779,126 +781,215 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn draw_terminal(
-    cr: &gtk4::cairo::Context,
-    width: i32,
-    height: i32,
-    session: &Rc<RefCell<TerminalSession>>,
-    metrics: &Rc<RefCell<CellMetrics>>,
-    selection: &Rc<RefCell<Selection>>,
-    theme: ThemeColors,
-) {
+fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawContext<'_>) {
     // Clip to bottom-rounded corners to match the window frame.
     rounded_rect_bottom(cr, 0.0, 0.0, width as f64, height as f64, 12.0);
     cr.clip();
-    cr.set_source_rgb(theme.bg.0, theme.bg.1, theme.bg.2);
+
+    let bg = Rgb::from(ctx.palette.background);
+    cr.set_source_rgb(sr(bg.r), sr(bg.g), sr(bg.b));
     cr.rectangle(0.0, 0.0, width as f64, height as f64);
     let _ = cr.fill();
 
     let layout = pangocairo::functions::create_layout(cr);
-    let font_desc = FontDescription::from_string("Monospace 11");
-    layout.set_font_description(Some(&font_desc));
+    let base_desc =
+        FontDescription::from_string(&format!("{} {}", ctx.font_family, ctx.font_size.max(1.0)));
+    layout.set_font_description(Some(&base_desc));
 
+    // Measure cell metrics from 'M' with base font.
     layout.set_text("M");
+    layout.set_attributes(None);
     let (mw, mh) = layout.pixel_size();
     if mw > 0 && mh > 0 {
-        let mut m = metrics.borrow_mut();
+        let mut m = ctx.metrics.borrow_mut();
         m.char_width = mw as f64;
         m.line_height = mh as f64;
     }
 
-    let s = match session.try_borrow() {
+    let s = match ctx.session.try_borrow() {
         Ok(s) => s,
         Err(_) => return,
     };
-    let (cols, rows) = s.engine.size();
+    let (cols_u16, rows_u16) = s.engine.size();
+    let (cols, rows) = (cols_u16 as usize, rows_u16 as usize);
     let (m_w, m_h) = {
-        let m = metrics.borrow();
+        let m = ctx.metrics.borrow();
         (m.char_width, m.line_height)
     };
-    let sel = selection.borrow();
+    let sel = ctx.selection.borrow();
+    let default_bg = Rgb::from(ctx.palette.background);
+    let viewport = s.engine.render_viewport(ctx.palette);
 
-    for r in 0..rows as usize {
-        let Some(line) = s.engine.viewport_line_text(r) else {
+    for (r, row_cells) in viewport.iter().enumerate().take(rows) {
+        if row_cells.is_empty() {
             continue;
-        };
+        }
+        let y = r as f64 * m_h;
 
-        // Draw selection highlight for this row (simple per-cell background approximation).
-        if sel.normalized().is_some() {
-            let c_start = 0usize;
-            let c_end = cols.saturating_sub(1) as usize;
-            for c in c_start..=c_end {
-                if sel.contains(r as i32, c as i32) {
-                    let x = CONTENT_PADDING_X + c as f64 * m_w;
-                    let y = r as f64 * m_h;
-                    cr.set_source_rgba(
-                        theme.selection.0,
-                        theme.selection.1,
-                        theme.selection.2,
-                        theme.selection.3,
-                    );
-                    cr.rectangle(x, y, m_w, m_h);
+        // 1) Draw cell backgrounds (and selection highlight overlay).
+        let mut c = 0usize;
+        while c < cols.min(row_cells.len()) {
+            let cell = &row_cells[c];
+            if cell.style.wide_char_spacer {
+                c += 1;
+                continue;
+            }
+            let cell_w_units = if cell.style.wide_char { 2 } else { 1 };
+            let x = CONTENT_PADDING_X + c as f64 * m_w;
+            let w = m_w * cell_w_units as f64;
+
+            // Draw background if different from terminal default background.
+            if cell.bg != default_bg {
+                cr.set_source_rgb(sr(cell.bg.r), sr(cell.bg.g), sr(cell.bg.b));
+                cr.rectangle(x, y, w, m_h);
+                let _ = cr.fill();
+            }
+
+            // Selection highlight: tint per selected cell.
+            for cc in c..(c + cell_w_units).min(cols) {
+                if sel.contains(r as i32, cc as i32) {
+                    cr.set_source_rgba(0.25, 0.45, 0.85, 0.30);
+                    cr.rectangle(CONTENT_PADDING_X + cc as f64 * m_w, y, m_w, m_h);
                     let _ = cr.fill();
                 }
             }
+            c += cell_w_units;
         }
 
-        if !line.is_empty() {
-            layout.set_text(&line);
-            let y = r as f64 * m_h;
-            cr.set_source_rgb(theme.fg.0, theme.fg.1, theme.fg.2);
-            cr.move_to(CONTENT_PADDING_X, y);
+        // 2) Draw text runs with attributes.
+        let mut c = 0usize;
+        while c < cols.min(row_cells.len()) {
+            let cell = &row_cells[c];
+            if cell.style.wide_char_spacer || cell.style.hidden || cell.c == ' ' {
+                c += 1;
+                continue;
+            }
+
+            // Build a run of cells with identical text style/colors starting at c.
+            let start = c;
+            let fg = cell.fg;
+            let style_key = (
+                cell.style.bold,
+                cell.style.italic,
+                cell.style.dim,
+                cell.style.strikeout,
+                cell.style.has_any_underline(),
+                cell.underline_color,
+            );
+            let mut text = String::new();
+            let mut run_cells = 0usize;
+            while c < cols.min(row_cells.len()) {
+                let cc = &row_cells[c];
+                if cc.style.wide_char_spacer {
+                    c += 1;
+                    continue;
+                }
+                if cc.style.hidden || cc.c == ' ' {
+                    break;
+                }
+                let k = (
+                    cc.style.bold,
+                    cc.style.italic,
+                    cc.style.dim,
+                    cc.style.strikeout,
+                    cc.style.has_any_underline(),
+                    cc.underline_color,
+                );
+                if cc.fg != fg || k != style_key {
+                    break;
+                }
+                text.push(cc.c);
+                let adv = if cc.style.wide_char { 2 } else { 1 };
+                run_cells += adv;
+                c += adv;
+            }
+            if text.is_empty() {
+                c = start + 1;
+                continue;
+            }
+
+            let mut desc = base_desc.clone();
+            if style_key.0 {
+                desc.set_weight(Weight::Bold);
+            }
+            if style_key.1 {
+                desc.set_style(pango::Style::Italic);
+            }
+            layout.set_font_description(Some(&desc));
+
+            let attrs = AttrList::new();
+            if style_key.4 {
+                // Underline: prefer underline color if available; choose style for variant from start cell.
+                let sc = &row_cells[start];
+                let ul = if sc.style.double_underline {
+                    Underline::Double
+                } else if sc.style.undercurl || sc.style.dotted_underline {
+                    // Pango has Error/Low; approximate curly/dotted.
+                    Underline::Error
+                } else {
+                    Underline::Single
+                };
+                let mut a = AttrInt::new_underline(ul).upcast();
+                a.set_start_index(0);
+                a.set_end_index(u32::MAX);
+                attrs.insert(a);
+                if let Some(uc) = sc.underline_color {
+                    let mut ca = AttrColor::new_underline_color(
+                        uc.r as u16 * 257,
+                        uc.g as u16 * 257,
+                        uc.b as u16 * 257,
+                    )
+                    .upcast();
+                    ca.set_start_index(0);
+                    ca.set_end_index(u32::MAX);
+                    attrs.insert(ca);
+                }
+            }
+            if style_key.3 {
+                let mut a = AttrInt::new_strikethrough(true).upcast();
+                a.set_start_index(0);
+                a.set_end_index(u32::MAX);
+                attrs.insert(a);
+                let mut ca = AttrColor::new_strikethrough_color(
+                    fg.r as u16 * 257,
+                    fg.g as u16 * 257,
+                    fg.b as u16 * 257,
+                )
+                .upcast();
+                ca.set_start_index(0);
+                ca.set_end_index(u32::MAX);
+                attrs.insert(ca);
+            }
+            layout.set_attributes(Some(&attrs));
+            layout.set_text(&text);
+
+            let x = CONTENT_PADDING_X + start as f64 * m_w;
+            cr.set_source_rgb(sr(fg.r), sr(fg.g), sr(fg.b));
+            cr.move_to(x, y);
             pangocairo::functions::show_layout(cr, &layout);
+            layout.set_attributes(None);
+            let _ = run_cells;
         }
     }
 
     // Cursor
     if s.engine.display_offset() == 0 {
         let (cur_line, cur_col) = s.engine.cursor();
-        if cur_line >= 0 && (cur_line as usize) < rows as usize && cur_col < cols as usize {
+        if cur_line >= 0 && (cur_line as usize) < rows && cur_col < cols {
             let x = CONTENT_PADDING_X + cur_col as f64 * m_w;
             let y = cur_line as f64 * m_h;
-            cr.set_source_rgba(
-                theme.cursor.0,
-                theme.cursor.1,
-                theme.cursor.2,
-                theme.cursor.3,
-            );
+            let cursor_rgb = Rgb::from(ctx.palette.cursor);
+            cr.set_source_rgba(sr(cursor_rgb.r), sr(cursor_rgb.g), sr(cursor_rgb.b), 0.75);
             cr.rectangle(x, y, m_w.max(2.0), m_h.max(2.0));
             let _ = cr.stroke();
         }
     }
-    let _ = (cols, width, height);
+    let _ = (width, height);
 }
 
-fn theme_colors_for(widget: &DrawingArea) -> ThemeColors {
-    let sc = widget.style_context();
-    let fg = sc.color();
-    let bg = sc
-        .lookup_color("view_bg_color")
-        .or_else(|| sc.lookup_color("window_bg_color"))
-        .or_else(|| sc.lookup_color("theme_bg_color"))
-        .unwrap_or_else(|| {
-            if fg.red() + fg.green() + fg.blue() > 1.5 {
-                gdk::RGBA::new(0.1, 0.1, 0.12, 1.0)
-            } else {
-                gdk::RGBA::new(0.98, 0.98, 0.98, 1.0)
-            }
-        });
-
-    let is_light_bg = (0.299 * bg.red() + 0.587 * bg.green() + 0.114 * bg.blue()) > 0.6;
-    let (sel_r, sel_g, sel_b, sel_a) = if is_light_bg {
-        (0.20, 0.45, 0.85, 0.25)
-    } else {
-        (0.30, 0.55, 0.90, 0.35)
-    };
-
-    ThemeColors {
-        bg: (bg.red() as f64, bg.green() as f64, bg.blue() as f64),
-        fg: (fg.red() as f64, fg.green() as f64, fg.blue() as f64),
-        cursor: (fg.red() as f64, fg.green() as f64, fg.blue() as f64, 0.75),
-        selection: (sel_r, sel_g, sel_b, sel_a),
-    }
+#[inline]
+fn sr(c: u8) -> f64 {
+    c as f64 / 255.0
 }
 
 fn rounded_rect_bottom(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
