@@ -345,7 +345,7 @@ pub fn build_ui(app: &Application) {
 
     // Reserve top area for floating controls so terminal text is not covered.
     let top_spacer = GtkBox::new(Orientation::Horizontal, 0);
-    top_spacer.set_size_request(-1, 24);
+    top_spacer.set_size_request(-1, 30);
     top_spacer.add_css_class("termora-top-inset");
     let content_box = GtkBox::new(Orientation::Vertical, 0);
     content_box.add_css_class("termora-surface-frame");
@@ -382,7 +382,7 @@ pub fn build_ui(app: &Application) {
     controls_handle.set_child(Some(&controls_pill));
     controls_handle.set_halign(gtk4::Align::End);
     controls_handle.set_valign(gtk4::Align::Start);
-    controls_handle.set_margin_top(5);
+    controls_handle.set_margin_top(9);
     controls_handle.set_margin_end(10);
     overlay.add_overlay(&controls_handle);
 
