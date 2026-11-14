@@ -90,48 +90,74 @@ struct Pane {
 
 struct SplitState {
     root_holder: gtk4::Box,
-    /// The pane container currently occupying the root (single pane box or split child).
-    main_pane_container: gtk4::Box,
     is_split: bool,
-    first_da: Option<DrawingArea>,
-    second_da: Option<DrawingArea>,
-    first_container: Option<gtk4::Box>,
-    second_container: Option<gtk4::Box>,
-    /// Orientation of the split paned: Horizontal => left/right, Vertical => top/bottom.
-    split_orientation: Option<Orientation>,
 }
 
-fn focus_pane_in_direction(state: &SplitState, current: &DrawingArea, dir: &str) {
-    if !state.is_split {
-        return;
+fn find_descendant_drawing_area(widget: &gtk4::Widget) -> Option<DrawingArea> {
+    if let Ok(da) = widget.clone().downcast::<DrawingArea>() {
+        return Some(da);
     }
-    let (Some(first), Some(second), Some(orient)) = (
-        state.first_da.as_ref(),
-        state.second_da.as_ref(),
-        state.split_orientation,
-    ) else {
+    if let Ok(paned) = widget.clone().downcast::<gtk4::Paned>() {
+        if let Some(c) = paned.start_child() {
+            if let Some(da) = find_descendant_drawing_area(&c) {
+                return Some(da);
+            }
+        }
+        if let Some(c) = paned.end_child() {
+            if let Some(da) = find_descendant_drawing_area(&c) {
+                return Some(da);
+            }
+        }
+    } else if let Ok(b) = widget.clone().downcast::<gtk4::Box>() {
+        let mut child = b.first_child();
+        while let Some(c) = child {
+            if let Some(da) = find_descendant_drawing_area(&c) {
+                return Some(da);
+            }
+            child = c.next_sibling();
+        }
+    }
+    None
+}
+
+fn focus_pane_in_direction(_state: &SplitState, current: &DrawingArea, dir: &str) {
+    // Try to move focus within the immediate parent split of the focused pane.
+    let Some(leaf) = current.parent() else {
         return;
     };
-    let is_first = current == first;
-    let is_second = current == second;
-    if !is_first && !is_second {
+    let Some(parent) = leaf.parent() else {
+        return;
+    };
+    let Ok(paned) = parent.downcast::<gtk4::Paned>() else {
+        return;
+    };
+    let orient = paned.orientation();
+    let is_start = paned
+        .start_child()
+        .is_some_and(|c| c == leaf.clone().upcast::<gtk4::Widget>());
+    let is_end = paned
+        .end_child()
+        .is_some_and(|c| c == leaf.clone().upcast::<gtk4::Widget>());
+    if !is_start && !is_end {
         return;
     }
-    let target = match orient {
+    let target_child = match orient {
         Orientation::Horizontal => match dir {
-            "left" if is_second => Some(first),
-            "right" if is_first => Some(second),
+            "left" if is_end => paned.start_child(),
+            "right" if is_start => paned.end_child(),
             _ => None,
         },
         Orientation::Vertical => match dir {
-            "up" if is_second => Some(first),
-            "down" if is_first => Some(second),
+            "up" if is_end => paned.start_child(),
+            "down" if is_start => paned.end_child(),
             _ => None,
         },
         _ => None,
     };
-    if let Some(t) = target {
-        t.grab_focus();
+    if let Some(target) = target_child {
+        if let Some(da) = find_descendant_drawing_area(&target) {
+            da.grab_focus();
+        }
     }
 }
 
@@ -217,98 +243,110 @@ fn create_pane(
             }
 
             if let Some(ch) = keyval.to_unicode() {
-                // Ctrl+Shift+W: close focused split pane (unsplit), if split.
+                // Ctrl+Shift+W: close focused split pane (collapse its parent split).
                 if ch == 'W' || ch == 'w' {
-                    if let Ok(mut st) = split_for_key.try_borrow_mut() {
-                        if st.is_split {
-                            let is_first = st.first_da.as_ref().is_some_and(|d| d == &drawing_key);
-                            let is_second =
-                                st.second_da.as_ref().is_some_and(|d| d == &drawing_key);
-                            let (remaining_container, remaining_da) = if is_second {
-                                (st.first_container.clone(), st.first_da.clone())
-                            } else if is_first {
-                                (st.second_container.clone(), st.second_da.clone())
-                            } else {
-                                (None, None)
-                            };
-                            if let (Some(remaining_container), Some(remaining_da)) =
-                                (remaining_container, remaining_da)
-                            {
-                                // root_holder currently contains the Paned; replace it with remaining pane.
-                                if let Some(paned_child) = st.root_holder.first_child() {
-                                    if let Ok(paned) = paned_child.clone().downcast::<gtk4::Paned>()
-                                    {
-                                        paned.set_start_child(None::<&gtk4::Widget>);
-                                        paned.set_end_child(None::<&gtk4::Widget>);
-                                    }
-                                    st.root_holder.remove(&paned_child);
-                                }
-                                st.root_holder.append(&remaining_container);
-                                st.main_pane_container = remaining_container.clone();
-                                st.is_split = false;
-                                st.first_da = Some(remaining_da.clone());
-                                st.second_da = None;
-                                st.first_container = Some(remaining_container);
-                                st.second_container = None;
-                                st.split_orientation = None;
-                                remaining_da.grab_focus();
-                            }
-                        }
-                    }
-                    return glib::Propagation::Stop;
-                }
-                // Ctrl+Shift+R: toggle split orientation (horizontal <-> vertical).
-                if ch == 'R' || ch == 'r' {
-                    if let Ok(mut st) = split_for_key.try_borrow_mut() {
-                        if st.is_split {
-                            if let (Some(c1), Some(c2), Some(orient), Some(paned_child)) = (
-                                st.first_container.clone(),
-                                st.second_container.clone(),
-                                st.split_orientation,
-                                st.root_holder.first_child(),
-                            ) {
-                                if let Ok(old_paned) = paned_child.clone().downcast::<gtk4::Paned>()
-                                {
-                                    let new_orient = match orient {
-                                        Orientation::Horizontal => Orientation::Vertical,
-                                        _ => Orientation::Horizontal,
-                                    };
-                                    old_paned.set_start_child(None::<&gtk4::Widget>);
-                                    old_paned.set_end_child(None::<&gtk4::Widget>);
-                                    st.root_holder.remove(&paned_child);
-                                    let paned = gtk4::Paned::new(new_orient);
-                                    paned.set_hexpand(true);
-                                    paned.set_vexpand(true);
-                                    paned.set_wide_handle(true);
-                                    paned.set_start_child(Some(&c1));
-                                    paned.set_end_child(Some(&c2));
-                                    st.root_holder.append(&paned);
-                                    st.split_orientation = Some(new_orient);
-                                }
-                            }
-                        }
-                    }
-                    drawing_key.grab_focus();
-                    return glib::Propagation::Stop;
-                }
-                // Ctrl+Shift+S: swap split pane positions.
-                if ch == 'S' || ch == 's' {
-                    if let Ok(mut st) = split_for_key.try_borrow_mut() {
-                        if st.is_split {
-                            if let (Some(c1), Some(c2), Some(paned_child)) = (
-                                st.first_container.clone(),
-                                st.second_container.clone(),
-                                st.root_holder.first_child(),
-                            ) {
-                                if let Ok(paned) = paned_child.downcast::<gtk4::Paned>() {
+                    if let Some(leaf) = drawing_key
+                        .parent()
+                        .and_then(|w| w.downcast::<gtk4::Box>().ok())
+                    {
+                        if let Some(parent) = leaf.parent() {
+                            if let Ok(paned) = parent.clone().downcast::<gtk4::Paned>() {
+                                let is_start = paned
+                                    .start_child()
+                                    .is_some_and(|c| c == leaf.clone().upcast::<gtk4::Widget>());
+                                let is_end = paned
+                                    .end_child()
+                                    .is_some_and(|c| c == leaf.clone().upcast::<gtk4::Widget>());
+                                let sibling = if is_start {
+                                    paned.end_child()
+                                } else if is_end {
+                                    paned.start_child()
+                                } else {
+                                    None
+                                };
+                                if let Some(sibling) = sibling {
                                     paned.set_start_child(None::<&gtk4::Widget>);
                                     paned.set_end_child(None::<&gtk4::Widget>);
-                                    paned.set_start_child(Some(&c2));
-                                    paned.set_end_child(Some(&c1));
-                                    let state = &mut *st;
-                                    state.first_container = Some(c2);
-                                    state.second_container = Some(c1);
-                                    std::mem::swap(&mut state.first_da, &mut state.second_da);
+                                    if let Some(grandparent) = paned.parent() {
+                                        if let Ok(gp_paned) =
+                                            grandparent.clone().downcast::<gtk4::Paned>()
+                                        {
+                                            let gp_start =
+                                                gp_paned.start_child().is_some_and(|c| {
+                                                    c == paned.clone().upcast::<gtk4::Widget>()
+                                                });
+                                            let gp_end = gp_paned.end_child().is_some_and(|c| {
+                                                c == paned.clone().upcast::<gtk4::Widget>()
+                                            });
+                                            if gp_start {
+                                                gp_paned.set_start_child(None::<&gtk4::Widget>);
+                                                gp_paned.set_start_child(Some(&sibling));
+                                            } else if gp_end {
+                                                gp_paned.set_end_child(None::<&gtk4::Widget>);
+                                                gp_paned.set_end_child(Some(&sibling));
+                                            }
+                                        } else if let Ok(root) = grandparent.downcast::<gtk4::Box>()
+                                        {
+                                            root.remove(&paned);
+                                            root.append(&sibling);
+                                            if let Ok(mut st) = split_for_key.try_borrow_mut() {
+                                                st.is_split = false;
+                                            }
+                                        }
+                                    }
+                                    if let Some(da) = find_descendant_drawing_area(&sibling) {
+                                        da.grab_focus();
+                                    }
+                                }
+                            } else {
+                                // Leaf is directly in root (no split): nothing to close.
+                            }
+                        }
+                    }
+                    // Update split flag: if root has a single non-paned child, not split.
+                    if let Ok(mut st) = split_for_key.try_borrow_mut() {
+                        if let Some(child) = st.root_holder.first_child() {
+                            st.is_split = child.downcast::<gtk4::Paned>().is_ok();
+                        } else {
+                            st.is_split = false;
+                        }
+                    }
+                    return glib::Propagation::Stop;
+                }
+                // Ctrl+Shift+R: toggle orientation of the immediate split containing focused pane.
+                if ch == 'R' || ch == 'r' {
+                    if let Some(leaf) = drawing_key
+                        .parent()
+                        .and_then(|w| w.downcast::<gtk4::Box>().ok())
+                    {
+                        if let Some(parent) = leaf.parent() {
+                            if let Ok(paned) = parent.downcast::<gtk4::Paned>() {
+                                let new_orient = match paned.orientation() {
+                                    Orientation::Horizontal => Orientation::Vertical,
+                                    _ => Orientation::Horizontal,
+                                };
+                                paned.set_orientation(new_orient);
+                            }
+                        }
+                    }
+                    drawing_key.grab_focus();
+                    return glib::Propagation::Stop;
+                }
+                // Ctrl+Shift+S: swap pane positions in the immediate split containing focused pane.
+                if ch == 'S' || ch == 's' {
+                    if let Some(leaf) = drawing_key
+                        .parent()
+                        .and_then(|w| w.downcast::<gtk4::Box>().ok())
+                    {
+                        if let Some(parent) = leaf.parent() {
+                            if let Ok(paned) = parent.downcast::<gtk4::Paned>() {
+                                let start = paned.start_child();
+                                let end = paned.end_child();
+                                if let (Some(s), Some(e)) = (start, end) {
+                                    paned.set_start_child(None::<&gtk4::Widget>);
+                                    paned.set_end_child(None::<&gtk4::Widget>);
+                                    paned.set_start_child(Some(&e));
+                                    paned.set_end_child(Some(&s));
                                 }
                             }
                         }
@@ -316,67 +354,99 @@ fn create_pane(
                     drawing_key.grab_focus();
                     return glib::Propagation::Stop;
                 }
-                // Ctrl+Shift+D: split vertically (side-by-side), once.
+                // Ctrl+Shift+D: split focused pane vertically (side-by-side).
                 if ch == 'D' || ch == 'd' {
-                    let already_split = split_for_key
-                        .try_borrow()
-                        .map(|s| s.is_split)
-                        .unwrap_or(true);
-                    if !already_split {
-                        if let Some(new_pane) =
-                            create_pane(&app_cfg_for_key, &palette_for_key, &split_for_key)
+                    if let Some(new_pane) =
+                        create_pane(&app_cfg_for_key, &palette_for_key, &split_for_key)
+                    {
+                        let focus_da = new_pane.drawing_area.clone();
+                        if let Some(leaf) = drawing_key
+                            .parent()
+                            .and_then(|w| w.downcast::<gtk4::Box>().ok())
                         {
-                            let focus_da = new_pane.drawing_area.clone();
-                            if let Ok(mut st) = split_for_key.try_borrow_mut() {
+                            if let Some(parent) = leaf.parent() {
                                 let paned = gtk4::Paned::new(Orientation::Horizontal);
                                 paned.set_hexpand(true);
                                 paned.set_vexpand(true);
                                 paned.set_wide_handle(true);
-                                st.root_holder.remove(&st.main_pane_container);
-                                paned.set_start_child(Some(&st.main_pane_container));
-                                paned.set_end_child(Some(&new_pane.widget));
-                                st.root_holder.append(&paned);
-                                st.is_split = true;
-                                st.first_da = st.first_da.clone().or(Some(drawing_key.clone()));
-                                st.second_da = Some(new_pane.drawing_area.clone());
-                                st.first_container = Some(st.main_pane_container.clone());
-                                st.second_container = Some(new_pane.widget.clone());
-                                st.split_orientation = Some(Orientation::Horizontal);
+                                if let Ok(parent_paned) = parent.clone().downcast::<gtk4::Paned>() {
+                                    let is_start = parent_paned.start_child().is_some_and(|c| {
+                                        c == leaf.clone().upcast::<gtk4::Widget>()
+                                    });
+                                    let is_end = parent_paned.end_child().is_some_and(|c| {
+                                        c == leaf.clone().upcast::<gtk4::Widget>()
+                                    });
+                                    if is_start {
+                                        parent_paned.set_start_child(None::<&gtk4::Widget>);
+                                        paned.set_start_child(Some(&leaf));
+                                        paned.set_end_child(Some(&new_pane.widget));
+                                        parent_paned.set_start_child(Some(&paned));
+                                    } else if is_end {
+                                        parent_paned.set_end_child(None::<&gtk4::Widget>);
+                                        paned.set_start_child(Some(&leaf));
+                                        paned.set_end_child(Some(&new_pane.widget));
+                                        parent_paned.set_end_child(Some(&paned));
+                                    }
+                                } else if let Ok(root) = parent.downcast::<gtk4::Box>() {
+                                    root.remove(&leaf);
+                                    paned.set_start_child(Some(&leaf));
+                                    paned.set_end_child(Some(&new_pane.widget));
+                                    root.append(&paned);
+                                }
+                                if let Ok(mut st) = split_for_key.try_borrow_mut() {
+                                    st.is_split = true;
+                                }
                             }
-                            focus_da.grab_focus();
                         }
+                        focus_da.grab_focus();
                     }
                     return glib::Propagation::Stop;
                 }
-                // Ctrl+Shift+E: split horizontally (top/bottom), once.
+                // Ctrl+Shift+E: split focused pane horizontally (top/bottom).
                 if ch == 'E' || ch == 'e' {
-                    let already_split = split_for_key
-                        .try_borrow()
-                        .map(|s| s.is_split)
-                        .unwrap_or(true);
-                    if !already_split {
-                        if let Some(new_pane) =
-                            create_pane(&app_cfg_for_key, &palette_for_key, &split_for_key)
+                    if let Some(new_pane) =
+                        create_pane(&app_cfg_for_key, &palette_for_key, &split_for_key)
+                    {
+                        let focus_da = new_pane.drawing_area.clone();
+                        if let Some(leaf) = drawing_key
+                            .parent()
+                            .and_then(|w| w.downcast::<gtk4::Box>().ok())
                         {
-                            let focus_da = new_pane.drawing_area.clone();
-                            if let Ok(mut st) = split_for_key.try_borrow_mut() {
+                            if let Some(parent) = leaf.parent() {
                                 let paned = gtk4::Paned::new(Orientation::Vertical);
                                 paned.set_hexpand(true);
                                 paned.set_vexpand(true);
                                 paned.set_wide_handle(true);
-                                st.root_holder.remove(&st.main_pane_container);
-                                paned.set_start_child(Some(&st.main_pane_container));
-                                paned.set_end_child(Some(&new_pane.widget));
-                                st.root_holder.append(&paned);
-                                st.is_split = true;
-                                st.first_da = st.first_da.clone().or(Some(drawing_key.clone()));
-                                st.second_da = Some(new_pane.drawing_area.clone());
-                                st.first_container = Some(st.main_pane_container.clone());
-                                st.second_container = Some(new_pane.widget.clone());
-                                st.split_orientation = Some(Orientation::Vertical);
+                                if let Ok(parent_paned) = parent.clone().downcast::<gtk4::Paned>() {
+                                    let is_start = parent_paned.start_child().is_some_and(|c| {
+                                        c == leaf.clone().upcast::<gtk4::Widget>()
+                                    });
+                                    let is_end = parent_paned.end_child().is_some_and(|c| {
+                                        c == leaf.clone().upcast::<gtk4::Widget>()
+                                    });
+                                    if is_start {
+                                        parent_paned.set_start_child(None::<&gtk4::Widget>);
+                                        paned.set_start_child(Some(&leaf));
+                                        paned.set_end_child(Some(&new_pane.widget));
+                                        parent_paned.set_start_child(Some(&paned));
+                                    } else if is_end {
+                                        parent_paned.set_end_child(None::<&gtk4::Widget>);
+                                        paned.set_start_child(Some(&leaf));
+                                        paned.set_end_child(Some(&new_pane.widget));
+                                        parent_paned.set_end_child(Some(&paned));
+                                    }
+                                } else if let Ok(root) = parent.downcast::<gtk4::Box>() {
+                                    root.remove(&leaf);
+                                    paned.set_start_child(Some(&leaf));
+                                    paned.set_end_child(Some(&new_pane.widget));
+                                    root.append(&paned);
+                                }
+                                if let Ok(mut st) = split_for_key.try_borrow_mut() {
+                                    st.is_split = true;
+                                }
                             }
-                            focus_da.grab_focus();
                         }
+                        focus_da.grab_focus();
                     }
                     return glib::Propagation::Stop;
                 }
@@ -749,25 +819,13 @@ pub fn build_ui(app: &Application) {
     root_holder.set_vexpand(true);
     let split_state = Rc::new(RefCell::new(SplitState {
         root_holder: root_holder.clone(),
-        main_pane_container: GtkBox::new(Orientation::Vertical, 0),
         is_split: false,
-        first_da: None,
-        second_da: None,
-        first_container: None,
-        second_container: None,
-        split_orientation: None,
     }));
 
     let pane = match create_pane(&app_cfg, &palette_rc, &split_state) {
         Some(p) => p,
         None => return,
     };
-    {
-        let mut st = split_state.borrow_mut();
-        st.main_pane_container = pane.widget.clone();
-        st.first_da = Some(pane.drawing_area.clone());
-        st.first_container = Some(pane.widget.clone());
-    }
     root_holder.append(&pane.widget);
 
     // Reserve top area for floating controls so terminal text is not covered.
