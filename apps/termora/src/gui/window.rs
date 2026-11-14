@@ -104,12 +104,18 @@ pub fn build_ui(app: &Application) {
     let session_drop_text = session_rc.clone();
     drop_text.connect_drop(move |_target, value, _x, _y| {
         let Ok(text) = value.get::<String>() else {
+            eprintln!("termora: drop received (unsupported non-string payload)");
             return false;
         };
         let paths = paths_from_uri_list_text(&text);
         if paths.is_empty() {
+            eprintln!(
+                "termora: drop text received but no file paths parsed: {:?}",
+                text
+            );
             return false;
         }
+        eprintln!("termora: inserting {} dropped path(s)", paths.len());
         insert_paths(&session_drop_text, &paths);
         true
     });
