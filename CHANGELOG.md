@@ -21,7 +21,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Top bar shows a dynamic title for the focused pane (terminal title when available, fallback "Termora").
 - Clipboard paste support in GUI (`Ctrl+Shift+V`) with bracketed-paste wrapping when the terminal enables bracketed paste mode.
 - Pane/session lifecycle improvements: stop pane polling and terminate child process when a split pane is closed, and show `[exited]`/`[failed]` status in the focused pane title when the session ends.
+- Basic mouse reporting in GUI (wheel and left-button press/drag/release forwarded when terminal mouse mode is enabled, with SGR/non-SGR encoding and motion reporting when supported). Hold `Shift` to bypass app mouse reporting for local selection/scroll behavior.
 
 ### Known limitations
 - GUI rendering is still basic (text-run rendering with limited shaping/underline-variant fidelity, wide/combining edge cases, and no damage-tracked/high-performance renderer yet); behavior needs manual validation across fonts, apps, and Wayland/X11.
+- Mouse reporting is basic (wheel and left-button press/drag/release in app mouse mode) and currently uses a cursor-position fallback for pointer-to-cell mapping in some reporting paths; hold `Shift` for local selection/scroll. Manual GUI verification across Wayland/X11 and mouse-enabled TUI apps is pending.
 - Terminal capabilities, compatibility matrix, full key/mode handling, clipboard/selection UX, graphics protocols, and IPC are incomplete or unverified.

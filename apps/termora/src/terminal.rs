@@ -317,6 +317,31 @@ impl TerminalEngine {
             .mode()
             .contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE)
     }
+
+    pub fn mouse_reporting_enabled(&self) -> bool {
+        self.term
+            .mode()
+            .intersects(alacritty_terminal::term::TermMode::MOUSE_MODE)
+    }
+
+    pub fn sgr_mouse_enabled(&self) -> bool {
+        self.term
+            .mode()
+            .contains(alacritty_terminal::term::TermMode::SGR_MOUSE)
+    }
+
+    pub fn utf8_mouse_enabled(&self) -> bool {
+        self.term
+            .mode()
+            .contains(alacritty_terminal::term::TermMode::UTF8_MOUSE)
+    }
+
+    pub fn mouse_motion_enabled(&self) -> bool {
+        self.term.mode().intersects(
+            alacritty_terminal::term::TermMode::MOUSE_MOTION
+                | alacritty_terminal::term::TermMode::MOUSE_DRAG,
+        )
+    }
 }
 
 #[cfg(test)]

@@ -574,6 +574,7 @@ fn create_pane(
     drag_gesture.set_button(gdk::BUTTON_PRIMARY);
     let drag_last_pos: Rc<RefCell<Option<(f64, f64)>>> = Rc::new(RefCell::new(None));
     let drag_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let mouse_report_drag: Rc<std::cell::Cell<bool>> = Rc::new(std::cell::Cell::new(false));
 
     let selection_drag_begin = selection_rc.clone();
     let metrics_drag_begin = metrics.clone();
@@ -581,7 +582,37 @@ fn create_pane(
     let drawing_drag_begin = drawing_area.clone();
     let drag_last_begin = drag_last_pos.clone();
     let drag_timer_begin = drag_timer.clone();
+    let mouse_report_drag_begin = mouse_report_drag.clone();
     drag_gesture.connect_drag_begin(move |_gesture, x, y| {
+        mouse_report_drag_begin.set(false);
+        let shift = gdk::Display::default()
+            .and_then(|d| d.default_seat())
+            .and_then(|s| s.keyboard())
+            .map(|k| k.modifier_state().contains(gdk::ModifierType::SHIFT_MASK))
+            .unwrap_or(false);
+        let (mouse_reporting, sgr) = session_drag_begin
+            .try_borrow()
+            .map(|s| {
+                (
+                    s.engine.mouse_reporting_enabled(),
+                    s.engine.sgr_mouse_enabled(),
+                )
+            })
+            .unwrap_or((false, false));
+        if mouse_reporting && !shift {
+            mouse_report_drag_begin.set(true);
+            let pos = point_to_cell(x, y, &metrics_drag_begin, &session_drag_begin);
+            if let (Some(p), Ok(mut s)) = (pos, session_drag_begin.try_borrow_mut()) {
+                let col = (p.col as u16).saturating_add(1).max(1);
+                let row_vp = p.row + s.engine.display_offset() as i32;
+                let row = (row_vp.max(0) as u16).saturating_add(1).max(1);
+                let mut buf = Vec::new();
+                encode_mouse_event(&mut buf, 0, col, row, true, sgr, false);
+                let _ = s.write(&buf);
+            }
+            drawing_drag_begin.grab_focus();
+            return;
+        }
         let pos = point_to_cell(x, y, &metrics_drag_begin, &session_drag_begin);
         let mut started_selection = false;
         if let Ok(mut sel) = selection_drag_begin.try_borrow_mut() {
@@ -664,10 +695,35 @@ fn create_pane(
     let session_drag_update = session_rc.clone();
     let drawing_drag_update = drawing_area.clone();
     let drag_last_update = drag_last_pos.clone();
+    let mouse_report_drag_update = mouse_report_drag.clone();
     drag_gesture.connect_drag_update(move |gesture, off_x, off_y| {
         if let Some((sx, sy)) = gesture.start_point() {
             let x = sx + off_x;
             let y = sy + off_y;
+            if mouse_report_drag_update.get() {
+                let (sgr, motion_enabled) = session_drag_update
+                    .try_borrow()
+                    .map(|s| {
+                        (
+                            s.engine.sgr_mouse_enabled(),
+                            s.engine.mouse_motion_enabled(),
+                        )
+                    })
+                    .unwrap_or((false, false));
+                if motion_enabled {
+                    let pos = point_to_cell(x, y, &metrics_drag_update, &session_drag_update);
+                    if let (Some(p), Ok(mut s)) = (pos, session_drag_update.try_borrow_mut()) {
+                        let col = (p.col as u16).saturating_add(1).max(1);
+                        let row_vp = p.row + s.engine.display_offset() as i32;
+                        let row = (row_vp.max(0) as u16).saturating_add(1).max(1);
+                        let mut buf = Vec::new();
+                        encode_mouse_event(&mut buf, 0, col, row, true, sgr, true);
+                        let _ = s.write(&buf);
+                    }
+                }
+                drawing_drag_update.queue_draw();
+                return;
+            }
             if let Ok(mut lp) = drag_last_update.try_borrow_mut() {
                 *lp = Some((x, y));
             }
@@ -702,7 +758,32 @@ fn create_pane(
     let drawing_drag_end = drawing_area.clone();
     let drag_last_end = drag_last_pos.clone();
     let drag_timer_end = drag_timer.clone();
-    drag_gesture.connect_drag_end(move |_gesture, off_x, off_y| {
+    let mouse_report_drag_end = mouse_report_drag.clone();
+    let session_drag_end = session_rc.clone();
+    let metrics_drag_end = metrics.clone();
+    drag_gesture.connect_drag_end(move |gesture, off_x, off_y| {
+        if mouse_report_drag_end.get() {
+            mouse_report_drag_end.set(false);
+            let sgr = session_drag_end
+                .try_borrow()
+                .map(|s| s.engine.sgr_mouse_enabled())
+                .unwrap_or(false);
+            if let Some((sx, sy)) = gesture.start_point() {
+                let x = sx + off_x;
+                let y = sy + off_y;
+                let pos = point_to_cell(x, y, &metrics_drag_end, &session_drag_end);
+                if let (Some(p), Ok(mut s)) = (pos, session_drag_end.try_borrow_mut()) {
+                    let col = (p.col as u16).saturating_add(1).max(1);
+                    let row_vp = p.row + s.engine.display_offset() as i32;
+                    let row = (row_vp.max(0) as u16).saturating_add(1).max(1);
+                    let mut buf = Vec::new();
+                    encode_mouse_event(&mut buf, 0, col, row, false, sgr, false);
+                    let _ = s.write(&buf);
+                }
+            }
+            drawing_drag_end.queue_draw();
+            return;
+        }
         if let Ok(mut sel) = selection_drag_end.try_borrow_mut() {
             let was_active = sel.active;
             sel.active = false;
@@ -723,12 +804,56 @@ fn create_pane(
     });
     drawing_area.add_controller(drag_gesture);
 
-    // Mouse wheel / touchpad scrolling through terminal scrollback.
+    // Mouse wheel / touchpad scrolling: scrollback locally, or report to app when mouse mode active.
     let scroll_controller =
         gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
     let session_scroll = session_rc.clone();
     let drawing_scroll = drawing_area.clone();
-    scroll_controller.connect_scroll(move |_ctrl, _dx, dy| {
+    let metrics_scroll = metrics.clone();
+    scroll_controller.connect_scroll(move |_ctrl, dx, dy| {
+        if dy == 0.0 && dx == 0.0 {
+            return glib::Propagation::Proceed;
+        }
+        let shift = gdk::Display::default()
+            .and_then(|d| d.default_seat())
+            .and_then(|s| s.keyboard())
+            .map(|k| k.modifier_state().contains(gdk::ModifierType::SHIFT_MASK))
+            .unwrap_or(false);
+
+        let (mouse_reporting, sgr) = session_scroll
+            .try_borrow()
+            .map(|s| {
+                (
+                    s.engine.mouse_reporting_enabled(),
+                    s.engine.sgr_mouse_enabled(),
+                )
+            })
+            .unwrap_or((false, false));
+
+        if mouse_reporting && !shift {
+            // Report wheel as mouse buttons (64 up, 65 down) at current pointer position if possible.
+            // Without precise coords from scroll event, use center-ish fallback (1,1) is bad; try pointer.
+            let (col, row) = pointer_cell_1based(&drawing_scroll, &metrics_scroll, &session_scroll)
+                .unwrap_or((1, 1));
+            let count = dy.abs().ceil().max(1.0) as usize;
+            let button = if dy < 0.0 { 64 } else { 65 };
+            let mut buf = Vec::new();
+            for _ in 0..count {
+                encode_mouse_event(&mut buf, button, col, row, true, sgr, false);
+                if !sgr {
+                    // non-SGR wheel usually only press-like events
+                } else {
+                    // SGR wheel press; no separate release required by spec, but harmless
+                }
+            }
+            if !buf.is_empty() {
+                if let Ok(mut s) = session_scroll.try_borrow_mut() {
+                    let _ = s.write(&buf);
+                }
+            }
+            return glib::Propagation::Stop;
+        }
+
         if dy == 0.0 {
             return glib::Propagation::Proceed;
         }
@@ -1670,6 +1795,46 @@ fn rounded_rect_bottom(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64
     cr.arc(x + r, y + h - r, r, pi / 2.0, pi);
     cr.line_to(x, y);
     cr.close_path();
+}
+
+fn pointer_cell_1based(
+    _drawing_area: &DrawingArea,
+    _metrics: &Rc<RefCell<CellMetrics>>,
+    session: &Rc<RefCell<TerminalSession>>,
+) -> Option<(u16, u16)> {
+    // TODO: map current pointer position to terminal cell for mouse reporting.
+    // Use current cursor/cell as a safe fallback when reporting is needed.
+    let (line, col) = session.borrow().engine.cursor();
+    let col1 = (col as u16).saturating_add(1).max(1);
+    let row1 = if line >= 0 { (line as u16) + 1 } else { 1 };
+    Some((col1, row1))
+}
+
+fn encode_mouse_event(
+    out: &mut Vec<u8>,
+    button: u8,
+    col: u16,
+    row: u16,
+    press: bool,
+    sgr: bool,
+    motion: bool,
+) {
+    let mut cb = button;
+    if motion {
+        cb = cb.saturating_add(32);
+    }
+    if sgr {
+        // SGR: CSI < Cb ; Cx ; Cy M/m
+        let suffix = if press { 'M' } else { 'm' };
+        let s = format!("\x1b[<{};{};{}{}", cb, col.max(1), row.max(1), suffix);
+        out.extend_from_slice(s.as_bytes());
+    } else {
+        // X10/normal: ESC [ M Cb Cx Cy (values offset by 32), limited range
+        let cx = (col.clamp(1, 223) as u8).saturating_add(32);
+        let cy = (row.clamp(1, 223) as u8).saturating_add(32);
+        let b = if press { cb.saturating_add(32) } else { 32 + 3 };
+        out.extend_from_slice(&[0x1b, b'[', b'M', b, cx, cy]);
+    }
 }
 
 fn keyval_to_bytes(keyval: gtk4::gdk::Key, modifier: gtk4::gdk::ModifierType) -> Vec<u8> {
