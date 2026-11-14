@@ -246,6 +246,12 @@ pub fn build_ui(app: &Application) {
 
         if !paths.is_empty() {
             let uri_text = paths_to_uri_list(&paths);
+            eprintln!(
+                "termora: drag-out {} path(s): {:?} -> {:?}",
+                paths.len(),
+                paths,
+                uri_text
+            );
             let bytes_uri = glib::Bytes::from_owned(uri_text.into_bytes());
 
             let providers = vec![
@@ -254,6 +260,10 @@ pub fn build_ui(app: &Application) {
             ];
             Some(gdk::ContentProvider::new_union(&providers))
         } else {
+            eprintln!(
+                "termora: drag-out text selection (no existing file paths): {:?}",
+                text
+            );
             Some(gdk::ContentProvider::for_bytes(
                 "text/plain;charset=utf-8",
                 &bytes_text,
