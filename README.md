@@ -37,7 +37,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo check --workspace --all-features
 cargo test --workspace --all-features
-cargo run -p termora   # headless core smoke test (spawns shell, verifies engine output)
+cargo run -p termora                      # headless core smoke test
+cargo run -p termora -- --cmd "echo hi"   # run a shell command via PTY/core session
 ```
 
 > **Note:** this does not launch a GUI terminal window yet. GTK4/system dependencies and desktop integration will be documented and integrated as ADR-001/GUI work progresses (blocked in some environments pending verified packages).
