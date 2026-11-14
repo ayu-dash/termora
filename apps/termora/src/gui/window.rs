@@ -407,7 +407,23 @@ fn text_at_point_for_path(
         }
     }
 
-    // 2) Try the full trimmed line (useful for absolute paths shown alone).
+    // 2) Try all whitespace-delimited tokens on the line (e.g. `ls` horizontal output)
+    // so Alt+drag can pick up multiple files at once when several resolve.
+    let line_tokens = line
+        .split_whitespace()
+        .map(|t| {
+            t.trim()
+                .trim_matches(|c| c == '\'' || c == '"' || c == '`' || c == ',')
+                .to_string()
+        })
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !line_tokens.is_empty() && selected_existing_paths(&line_tokens).len() > 1 {
+        return Some(line_tokens);
+    }
+
+    // 3) Try the full trimmed line (useful for absolute paths shown alone).
     let trimmed_line = line
         .trim()
         .trim_matches(|c| c == '\'' || c == '"' || c == '`');
