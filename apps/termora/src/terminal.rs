@@ -7,13 +7,26 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::Config as TermConfig;
-use alacritty_terminal::term::Term;
+use alacritty_terminal::term::{ClipboardType, Term};
 use alacritty_terminal::vte::ansi;
 use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Clone)]
+pub enum TerminalClipboardEvent {
+    Store {
+        clipboard: ClipboardType,
+        text: String,
+    },
+    Load {
+        clipboard: ClipboardType,
+    },
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct TerminalEvents {
     pub title: Option<String>,
+    pub bell: bool,
+    pub clipboard: Vec<TerminalClipboardEvent>,
 }
 
 #[derive(Clone, Default)]
@@ -29,12 +42,31 @@ impl TermEventListener {
 
 impl EventListener for TermEventListener {
     fn send_event(&self, event: Event) {
-        if let Event::Title(title) = event {
-            if let Ok(mut state) = self.state.lock() {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        match event {
+            Event::Title(title) => {
                 state.title = Some(title);
             }
+            Event::Bell => {
+                state.bell = true;
+            }
+            Event::ClipboardStore(clipboard, text) => {
+                state
+                    .clipboard
+                    .push(TerminalClipboardEvent::Store { clipboard, text });
+            }
+            Event::ClipboardLoad(clipboard, _formatter) => {
+                // OSC 52 load: report request; full response path can be wired later.
+                state
+                    .clipboard
+                    .push(TerminalClipboardEvent::Load { clipboard });
+            }
+            _ => {
+                // Other events (color requests, cursor, wakeup hints, etc.) not handled yet.
+            }
         }
-        // TODO: forward other events (bell, clipboard, etc.) to application/session.
     }
 }
 
@@ -107,13 +139,14 @@ impl CellStyle {
 }
 
 /// Resolved cell ready for rendering.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct RenderCell {
     pub c: char,
     pub fg: Rgb,
     pub bg: Rgb,
     pub underline_color: Option<Rgb>,
     pub style: CellStyle,
+    pub hyperlink: Option<String>,
 }
 
 pub struct TerminalEngine {
@@ -223,6 +256,17 @@ impl TerminalEngine {
         Some(if c == '\0' { ' ' } else { c })
     }
 
+    /// OSC 8 hyperlink URI at a viewport cell, if any.
+    pub fn hyperlink_at_viewport(&self, viewport_row: usize, col: usize) -> Option<String> {
+        if viewport_row >= self.size.rows || col >= self.size.cols {
+            return None;
+        }
+        let line = self.viewport_to_grid_line(viewport_row)?;
+        self.term.grid()[line][Column(col)]
+            .hyperlink()
+            .map(|h| h.uri().to_string())
+    }
+
     /// Visible screen contents as lines (top to bottom) for the current viewport.
     pub fn visible_text(&self) -> Vec<String> {
         (0..self.size.rows)
@@ -268,6 +312,7 @@ impl TerminalEngine {
                     .map(|c| term_colors::resolve_color(c, palette, term_colors));
 
                 let ch = if cell.c == '\0' { ' ' } else { cell.c };
+                let hyperlink = cell.hyperlink().map(|h| h.uri().to_string());
 
                 // Fallback safety: ensure colors are always set.
                 let _ = (default_fg, default_bg);
@@ -277,6 +322,7 @@ impl TerminalEngine {
                     bg,
                     underline_color,
                     style,
+                    hyperlink,
                 });
             }
             rows.push(row);
@@ -310,6 +356,22 @@ impl TerminalEngine {
 
     pub fn title(&self) -> Option<String> {
         self.events.lock().ok().and_then(|e| e.title.clone())
+    }
+
+    pub fn take_bell(&self) -> bool {
+        let Ok(mut events) = self.events.lock() else {
+            return false;
+        };
+        let bell = events.bell;
+        events.bell = false;
+        bell
+    }
+
+    pub fn take_clipboard_events(&self) -> Vec<TerminalClipboardEvent> {
+        let Ok(mut events) = self.events.lock() else {
+            return Vec::new();
+        };
+        std::mem::take(&mut events.clipboard)
     }
 
     pub fn bracketed_paste_enabled(&self) -> bool {

@@ -2,6 +2,8 @@ use crate::config::{AppConfig, ColorConfig, SessionConfig};
 use crate::session::TerminalSession;
 use crate::shell::quote_posix_shell_paths;
 use crate::term_colors::Rgb;
+use crate::terminal::TerminalClipboardEvent;
+use alacritty_terminal::term::ClipboardType;
 use glib::ControlFlow;
 use gtk4::gdk;
 use gtk4::prelude::*;
@@ -10,7 +12,7 @@ use gtk4::{
     GestureDrag, Orientation,
 };
 use pango::{AttrColor, AttrInt, AttrList, FontDescription, Underline, Weight};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -524,14 +526,14 @@ fn create_pane(
                         return glib::Propagation::Stop;
                     }
                 }
-                // Ctrl+Shift+V: paste clipboard text into PTY (with bracketed paste when enabled).
+                // Ctrl+Shift+V: paste clipboard text (or image path, best-effort) into PTY.
                 if ch == 'V' || ch == 'v' {
                     if let Some(display) = gdk::Display::default() {
                         let session_paste = session_key.clone();
-                        display.clipboard().read_text_async(
-                            None::<&gtk4::gio::Cancellable>,
-                            move |res| {
-                                if let Ok(Some(text)) = res {
+                        let clipboard = display.clipboard();
+                        clipboard.read_text_async(None::<&gtk4::gio::Cancellable>, move |res| {
+                            match res {
+                                Ok(Some(text)) if !text.is_empty() => {
                                     if let Ok(mut s) = session_paste.try_borrow_mut() {
                                         let bracketed = s.engine.bracketed_paste_enabled();
                                         if bracketed {
@@ -545,8 +547,39 @@ fn create_pane(
                                         }
                                     }
                                 }
-                            },
-                        );
+                                _ => {
+                                    // Best-effort image paste: save clipboard texture to temp file and insert quoted path.
+                                    if let Some(display2) = gdk::Display::default() {
+                                        let session_paste_img = session_paste.clone();
+                                        display2.clipboard().read_texture_async(
+                                            None::<&gtk4::gio::Cancellable>,
+                                            move |res_tex| {
+                                                if let Ok(Some(tex)) = res_tex {
+                                                    let ts = std::time::SystemTime::now()
+                                                        .duration_since(std::time::UNIX_EPOCH)
+                                                        .map(|d| d.as_millis())
+                                                        .unwrap_or(0);
+                                                    let path = std::path::PathBuf::from(format!(
+                                                        "/tmp/opencode/termora-paste-{ts}.png"
+                                                    ));
+                                                    if tex.save_to_png(&path).is_ok() {
+                                                        let quoted =
+                                                            crate::shell::quote_posix_shell_paths(
+                                                                [path.to_string_lossy().as_ref()],
+                                                            );
+                                                        if let Ok(mut s) =
+                                                            session_paste_img.try_borrow_mut()
+                                                        {
+                                                            let _ = s.write(quoted.as_bytes());
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                        });
                     }
                     return glib::Propagation::Stop;
                 }
@@ -788,10 +821,28 @@ fn create_pane(
             drawing_drag_end.queue_draw();
             return;
         }
+
+        let click_without_drag = off_x.abs() < 2.0 && off_y.abs() < 2.0;
+        let ctrl = gdk::Display::default()
+            .and_then(|d| d.default_seat())
+            .and_then(|s| s.keyboard())
+            .map(|k| k.modifier_state().contains(gdk::ModifierType::CONTROL_MASK))
+            .unwrap_or(false);
+        if click_without_drag && ctrl {
+            if let Some((sx, sy)) = gesture.start_point() {
+                let x = sx + off_x;
+                let y = sy + off_y;
+                if let Ok(sess) = session_drag_end.try_borrow() {
+                    if let Some(target) = detect_link_target_at(&sess, x, y, &metrics_drag_end) {
+                        open_uri_or_path(&target);
+                    }
+                }
+            }
+        }
+
         if let Ok(mut sel) = selection_drag_end.try_borrow_mut() {
             let was_active = sel.active;
             sel.active = false;
-            let click_without_drag = off_x.abs() < 2.0 && off_y.abs() < 2.0;
             if click_without_drag || (was_active && sel.anchor == sel.end) {
                 sel.clear();
             }
@@ -874,13 +925,15 @@ fn create_pane(
     });
     drawing_area.add_controller(scroll_controller);
 
-    // Poll PTY output and redraw; update title if focused.
+    // Poll PTY output and redraw; handle terminal events (bell/clipboard) and update title.
     let drawing_poll = drawing_area.clone();
     let session_poll = session_rc.clone();
     let title_poll = title_label.clone();
     let last_title: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
-    let alive = Rc::new(std::cell::Cell::new(true));
+    let alive = Rc::new(Cell::new(true));
     let alive_poll = alive.clone();
+    let attention: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+    let attention_poll = attention.clone();
     glib::timeout_add_local(Duration::from_millis(16), move || {
         if !alive_poll.get() {
             return ControlFlow::Break;
@@ -888,27 +941,75 @@ fn create_pane(
         if let Ok(mut s) = session_poll.try_borrow_mut() {
             let _ = s.poll(Duration::from_millis(0));
         }
-        if drawing_poll.has_focus() {
-            let title = session_poll
-                .try_borrow()
-                .ok()
-                .map(|s| {
-                    let base = s
-                        .engine
-                        .title()
-                        .filter(|t| !t.is_empty())
-                        .unwrap_or_else(|| "Termora".to_string());
-                    match s.state() {
-                        crate::session::SessionState::Exited => format!("{base} [exited]"),
-                        crate::session::SessionState::Failed => format!("{base} [failed]"),
-                        crate::session::SessionState::Running => base,
+
+        // Handle terminal events (bell, OSC 52 clipboard store/load requests).
+        let (bell, clipboard_events) = session_poll
+            .try_borrow()
+            .map(|s| (s.engine.take_bell(), s.engine.take_clipboard_events()))
+            .unwrap_or((false, Vec::new()));
+        if bell && !drawing_poll.has_focus() {
+            attention_poll.set(true);
+        }
+        if !clipboard_events.is_empty() {
+            if let Some(display) = gdk::Display::default() {
+                let clipboard = display.clipboard();
+                let primary = display.primary_clipboard();
+                for ev in clipboard_events {
+                    match ev {
+                        TerminalClipboardEvent::Store {
+                            clipboard: ty,
+                            text,
+                        } => match ty {
+                            ClipboardType::Clipboard => clipboard.set_text(&text),
+                            ClipboardType::Selection => primary.set_text(&text),
+                        },
+                        TerminalClipboardEvent::Load { .. } => {
+                            // OSC 52 clipboard load response path not yet wired.
+                        }
                     }
-                })
-                .unwrap_or_else(|| "Termora".to_string());
+                }
+            }
+        }
+
+        let focused = drawing_poll.has_focus();
+        if focused {
+            attention_poll.set(false);
+        }
+        let title = session_poll
+            .try_borrow()
+            .ok()
+            .map(|s| {
+                let base = s
+                    .engine
+                    .title()
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| "Termora".to_string());
+                let mut t = match s.state() {
+                    crate::session::SessionState::Exited => format!("{base} [exited]"),
+                    crate::session::SessionState::Failed => format!("{base} [failed]"),
+                    crate::session::SessionState::Running => base,
+                };
+                if attention_poll.get() && s.state() == crate::session::SessionState::Running {
+                    t.push_str(" [!]");
+                }
+                t
+            })
+            .unwrap_or_else(|| "Termora".to_string());
+        if focused || attention_poll.get() {
             if let Ok(mut last) = last_title.try_borrow_mut() {
                 if *last != title {
                     *last = title.clone();
                     title_poll.set_text(&title);
+                }
+            }
+        } else if let Ok(s) = session_poll.try_borrow() {
+            // Keep title updated for focused pane logic elsewhere; unfocused panes don't own label,
+            // but refresh last cache if session ended.
+            if s.state() != crate::session::SessionState::Running {
+                if let Ok(mut last) = last_title.try_borrow_mut() {
+                    if *last != title {
+                        *last = title.clone();
+                    }
                 }
             }
         }
@@ -1799,6 +1900,125 @@ fn rounded_rect_bottom(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64
     cr.arc(x + r, y + h - r, r, pi / 2.0, pi);
     cr.line_to(x, y);
     cr.close_path();
+}
+
+fn open_uri_or_path(target: &str) {
+    let target = target.trim();
+    if target.is_empty() {
+        return;
+    }
+    let uri = if target.starts_with("http://")
+        || target.starts_with("https://")
+        || target.starts_with("file://")
+        || target.starts_with("mailto:")
+    {
+        target.to_string()
+    } else if target.starts_with('/') || target.starts_with("~/") {
+        let path = if let Some(rest) = target.strip_prefix("~/") {
+            if let Some(home) = dirs::home_dir() {
+                home.join(rest)
+            } else {
+                std::path::PathBuf::from(target)
+            }
+        } else {
+            std::path::PathBuf::from(target)
+        };
+        if path.exists() {
+            match glib::filename_to_uri(&path, None) {
+                Ok(u) => u.to_string(),
+                Err(_) => format!("file://{}", path.to_string_lossy()),
+            }
+        } else {
+            return;
+        }
+    } else {
+        return;
+    };
+    gtk4::show_uri(None::<&gtk4::Window>, &uri, gdk::CURRENT_TIME);
+}
+
+fn detect_link_target_at(
+    session: &TerminalSession,
+    x: f64,
+    y: f64,
+    metrics: &Rc<RefCell<CellMetrics>>,
+) -> Option<String> {
+    let m = metrics.borrow();
+    if m.char_width <= 0.0 || m.line_height <= 0.0 {
+        return None;
+    }
+    let (cols_u16, rows_u16) = session.engine.size();
+    let cols = cols_u16 as usize;
+    let rows = rows_u16 as usize;
+    if cols == 0 || rows == 0 {
+        return None;
+    }
+    let col = (((x - CONTENT_PADDING_X).max(0.0) / m.char_width).floor() as i32)
+        .clamp(0, cols.saturating_sub(1) as i32) as usize;
+    let viewport_row =
+        ((y / m.line_height).floor() as i32).clamp(0, rows.saturating_sub(1) as i32) as usize;
+    drop(m);
+
+    // Prefer explicit OSC 8 hyperlink.
+    if let Some(uri) = session.engine.hyperlink_at_viewport(viewport_row, col) {
+        if !uri.is_empty() {
+            return Some(uri);
+        }
+    }
+
+    // Heuristic: detect URL or path-like token around click in viewport line.
+    let line = session.engine.viewport_line_text(viewport_row)?;
+    if line.trim().is_empty() {
+        return None;
+    }
+    // Try to find a token containing common URL/path patterns.
+    for token in line.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| {
+            matches!(
+                c,
+                '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';'
+            )
+        });
+        if cleaned.is_empty() {
+            continue;
+        }
+        if cleaned.starts_with("http://")
+            || cleaned.starts_with("https://")
+            || cleaned.starts_with("file://")
+        {
+            // Prefer token if cursor is within its approximate span; fallback to first URL.
+            if line.contains(cleaned) {
+                return Some(cleaned.to_string());
+            }
+        }
+    }
+    // path:line(:col)? or absolute path token heuristic
+    for token in line.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| {
+            matches!(
+                c,
+                '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';'
+            )
+        });
+        if cleaned.is_empty() {
+            continue;
+        }
+        let path_part = cleaned.split(':').next().unwrap_or(cleaned).trim();
+        if path_part.starts_with('/') || path_part.starts_with("~/") {
+            let p = if let Some(rest) = path_part.strip_prefix("~/") {
+                dirs::home_dir()
+                    .map(|h| h.join(rest))
+                    .unwrap_or_else(|| std::path::PathBuf::from(path_part))
+            } else {
+                std::path::PathBuf::from(path_part)
+            };
+            if p.exists() {
+                return Some(path_part.to_string());
+            }
+        }
+    }
+    let _ = col;
+    None
 }
 
 fn pointer_cell_1based(
