@@ -521,39 +521,47 @@ fn selected_existing_paths(text: &str) -> Vec<std::path::PathBuf> {
             continue;
         }
 
-        // Prefer explicit path/URI forms; fall back to bare tokens that exist on disk.
-        let candidate = if line.starts_with("file://")
-            || line.starts_with('/')
-            || line.starts_with("~/")
-            || line.starts_with("./")
-            || line.starts_with("../")
-        {
-            Some(line.to_string())
-        } else if !line.contains(char::is_whitespace) {
-            // Accept bare filenames/relative paths (e.g. "AGENTS.md") when they exist.
-            Some(line.to_string())
-        } else {
-            None
-        };
-        let Some(candidate) = candidate else { continue };
+        let mut candidates: Vec<String> = Vec::new();
 
-        let path_str = if let Some(rest) = candidate.strip_prefix("file://") {
-            percent_decode_uri_path(rest)
-        } else if let Some(rest) = candidate.strip_prefix("~/") {
-            if let Some(home) = dirs::home_dir() {
-                home.join(rest).to_string_lossy().into_owned()
-            } else {
-                continue;
+        // 1) Try the full line as a single path candidate (supports explicit paths, URIs,
+        // and bare names; also handles selections that are exactly one path).
+        candidates.push(line.to_string());
+
+        // 2) If the line contains whitespace, also try individual tokens so multi-file
+        // selections like "a.md  b.md" can resolve each file.
+        if line.contains(char::is_whitespace) {
+            for tok in line.split_whitespace() {
+                let t = tok
+                    .trim()
+                    .trim_matches(|c| c == '\'' || c == '"' || c == '`' || c == ',')
+                    .to_string();
+                if !t.is_empty() {
+                    candidates.push(t);
+                }
             }
-        } else {
-            candidate
-        };
+        }
 
-        let path = std::path::PathBuf::from(&path_str);
-        if path.exists() {
-            // Normalize to absolute path when possible for reliable file URI generation.
-            let resolved = std::fs::canonicalize(&path).unwrap_or(path);
-            paths.push(resolved);
+        for candidate in candidates {
+            let path_str = if let Some(rest) = candidate.strip_prefix("file://") {
+                percent_decode_uri_path(rest)
+            } else if let Some(rest) = candidate.strip_prefix("~/") {
+                if let Some(home) = dirs::home_dir() {
+                    home.join(rest).to_string_lossy().into_owned()
+                } else {
+                    continue;
+                }
+            } else {
+                candidate
+            };
+
+            let path = std::path::PathBuf::from(&path_str);
+            if path.exists() {
+                // Normalize to absolute path when possible for reliable file URI generation.
+                let resolved = std::fs::canonicalize(&path).unwrap_or(path);
+                if !paths.iter().any(|p| p == &resolved) {
+                    paths.push(resolved);
+                }
+            }
         }
     }
     paths
