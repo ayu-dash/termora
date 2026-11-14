@@ -311,6 +311,12 @@ impl TerminalEngine {
     pub fn title(&self) -> Option<String> {
         self.events.lock().ok().and_then(|e| e.title.clone())
     }
+
+    pub fn bracketed_paste_enabled(&self) -> bool {
+        self.term
+            .mode()
+            .contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE)
+    }
 }
 
 #[cfg(test)]

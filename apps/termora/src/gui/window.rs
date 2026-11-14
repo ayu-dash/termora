@@ -476,6 +476,32 @@ fn create_pane(
                         return glib::Propagation::Stop;
                     }
                 }
+                // Ctrl+Shift+V: paste clipboard text into PTY (with bracketed paste when enabled).
+                if ch == 'V' || ch == 'v' {
+                    if let Some(display) = gdk::Display::default() {
+                        let session_paste = session_key.clone();
+                        display.clipboard().read_text_async(
+                            None::<&gtk4::gio::Cancellable>,
+                            move |res| {
+                                if let Ok(Some(text)) = res {
+                                    if let Ok(mut s) = session_paste.try_borrow_mut() {
+                                        let bracketed = s.engine.bracketed_paste_enabled();
+                                        if bracketed {
+                                            let mut data = Vec::with_capacity(text.len() + 12);
+                                            data.extend_from_slice(b"\x1b[200~");
+                                            data.extend_from_slice(text.as_bytes());
+                                            data.extend_from_slice(b"\x1b[201~");
+                                            let _ = s.write(&data);
+                                        } else {
+                                            let _ = s.write(text.as_bytes());
+                                        }
+                                    }
+                                }
+                            },
+                        );
+                    }
+                    return glib::Propagation::Stop;
+                }
             }
         }
 
