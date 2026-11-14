@@ -6,13 +6,32 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::term::Term;
 use alacritty_terminal::vte::ansi;
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Default, Clone)]
+pub struct TerminalEvents {
+    pub title: Option<String>,
+}
 
 #[derive(Clone, Default)]
-pub struct TermEventListener;
+pub struct TermEventListener {
+    state: Arc<Mutex<TerminalEvents>>,
+}
+
+impl TermEventListener {
+    pub fn shared_state(&self) -> Arc<Mutex<TerminalEvents>> {
+        Arc::clone(&self.state)
+    }
+}
 
 impl EventListener for TermEventListener {
-    fn send_event(&self, _event: Event) {
-        // TODO: forward events (title, bell, clipboard, etc.) to application/session.
+    fn send_event(&self, event: Event) {
+        if let Event::Title(title) = event {
+            if let Ok(mut state) = self.state.lock() {
+                state.title = Some(title);
+            }
+        }
+        // TODO: forward other events (bell, clipboard, etc.) to application/session.
     }
 }
 
@@ -40,6 +59,7 @@ pub struct TerminalEngine {
     term: Term<TermEventListener>,
     parser: ansi::Processor,
     size: TermSize,
+    events: Arc<Mutex<TerminalEvents>>,
 }
 
 impl TerminalEngine {
@@ -56,9 +76,16 @@ impl TerminalEngine {
             scrolling_history: scrollback_lines,
             ..TermConfig::default()
         };
-        let term = Term::new(config, &size, TermEventListener);
+        let listener = TermEventListener::default();
+        let events = listener.shared_state();
+        let term = Term::new(config, &size, listener);
         let parser = ansi::Processor::new();
-        Self { term, parser, size }
+        Self {
+            term,
+            parser,
+            size,
+            events,
+        }
     }
 
     pub fn process_bytes(&mut self, bytes: &[u8]) {
@@ -142,6 +169,10 @@ impl TerminalEngine {
 
     pub fn scroll_display_bottom(&mut self) {
         self.term.scroll_display(Scroll::Bottom);
+    }
+
+    pub fn title(&self) -> Option<String> {
+        self.events.lock().ok().and_then(|e| e.title.clone())
     }
 }
 

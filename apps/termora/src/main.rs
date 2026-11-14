@@ -28,6 +28,7 @@ fn print_usage() {
         "  termora --cmd <shell command> Run command via PTY/session and print visible output"
     );
     println!("  termora --print-default-config Print default config as TOML");
+    println!("  termora --version             Show version");
     println!("  termora --help                Show this help");
 }
 
@@ -38,6 +39,12 @@ fn main() -> anyhow::Result<()> {
         || args.first().map(String::as_str) == Some("-h")
     {
         print_usage();
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("--version")
+        || args.first().map(String::as_str) == Some("-V")
+    {
+        println!("termora {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if args.first().map(String::as_str) == Some("--print-default-config") {
