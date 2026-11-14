@@ -15,7 +15,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Phase 0 prototype spikes: `portable-pty` PTY spike and `alacritty_terminal` engine spike with recorded run evidence.
 - Phase 1 core foundation in `apps/termora`: config (TOML load/validate/defaults), PTY wrapper, terminal engine adapter (scrollback/title), session coordinator, session manager, input encoding, shell quoting, CLI (`--smoke`, `--cmd`, `--interactive`, `--print-default-config`, `--version`), unit/integration tests.
 - Initial GTK4 GUI frontend (`--gui`, default feature): window, terminal drawing area, PTY polling/redraw, basic keyboard input forwarding, resize propagation, and file drag-and-drop insertion (URI list → safely quoted paths, no auto-exec).
+- Configurable 16-color ANSI palette in TOML (`[colors]`: `foreground`, `background`, `cursor`, `color0`-`color15`) with hex parsing/validation and per-key defaults for backward compatibility.
+- SGR-aware GUI rendering using configured palette and terminal color/attribute resolution (ANSI/indexed/spec colors, bold-as-bright, dim/inverse/hidden handling, and basic italic/underline/strikeout styling where supported).
 
 ### Known limitations
-- GUI is an early implementation (basic text rendering, limited key/mode handling, no clipboard/selection/tabs/split/search UI yet); DnD and runtime behavior need manual validation across file managers and Wayland/X11.
-- Terminal capabilities, compatibility matrix, font shaping, graphics protocols, and IPC are incomplete or unverified.
+- GUI rendering is still basic (text-run rendering with limited shaping/underline-variant fidelity, wide/combining edge cases, and no damage-tracked/high-performance renderer yet); behavior needs manual validation across fonts, apps, and Wayland/X11.
+- Terminal capabilities, compatibility matrix, full key/mode handling, clipboard/selection UX, graphics protocols, and IPC are incomplete or unverified.
