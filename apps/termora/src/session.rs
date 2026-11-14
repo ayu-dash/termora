@@ -25,7 +25,11 @@ pub struct TerminalSession {
 
 impl TerminalSession {
     pub fn spawn(config: SessionConfig) -> Result<Self> {
-        let engine = TerminalEngine::new(config.cols, config.rows);
+        let engine = TerminalEngine::with_scrollback(
+            config.cols,
+            config.rows,
+            config.scrollback_lines.max(1),
+        );
         let (pty, rx) = PtyHandle::spawn(&config)?;
         Ok(Self {
             config,

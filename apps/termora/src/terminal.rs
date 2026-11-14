@@ -1,7 +1,7 @@
 //! Terminal engine adapter (alacritty_terminal-backed, minimal).
 
 use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::term::Term;
@@ -44,11 +44,17 @@ pub struct TerminalEngine {
 
 impl TerminalEngine {
     pub fn new(cols: u16, rows: u16) -> Self {
+        Self::with_scrollback(cols, rows, 10_000)
+    }
+
+    pub fn with_scrollback(cols: u16, rows: u16, scrollback_lines: usize) -> Self {
         let size = TermSize {
             cols: cols as usize,
             rows: rows as usize,
         };
-        let term = Term::new(TermConfig::default(), &size, TermEventListener);
+        let mut config = TermConfig::default();
+        config.scrolling_history = scrollback_lines;
+        let term = Term::new(config, &size, TermEventListener);
         let parser = ansi::Processor::new();
         Self { term, parser, size }
     }
@@ -79,9 +85,19 @@ impl TerminalEngine {
         if line >= self.size.rows {
             return None;
         }
+        self.viewport_line_text(line)
+    }
+
+    /// Text of a viewport row (0 = top of current viewport) accounting for display offset (scrollback view).
+    pub fn viewport_line_text(&self, viewport_row: usize) -> Option<String> {
+        if viewport_row >= self.size.rows {
+            return None;
+        }
+        let display_offset = self.term.grid().display_offset() as i32;
+        let line = Line(viewport_row as i32 - display_offset);
         let mut s = String::with_capacity(self.size.cols);
         for col in 0..self.size.cols {
-            let c = self.term.grid()[Line(line as i32)][Column(col)].c;
+            let c = self.term.grid()[line][Column(col)].c;
             s.push(if c == '\0' { ' ' } else { c });
         }
         Some(s.trim_end().to_string())
@@ -95,11 +111,35 @@ impl TerminalEngine {
         Some(if c == '\0' { ' ' } else { c })
     }
 
-    /// Visible screen contents as lines (top to bottom).
+    /// Visible screen contents as lines (top to bottom) for the current viewport.
     pub fn visible_text(&self) -> Vec<String> {
         (0..self.size.rows)
-            .map(|i| self.line_text(i).unwrap_or_default())
+            .map(|i| self.viewport_line_text(i).unwrap_or_default())
             .collect()
+    }
+
+    pub fn history_size(&self) -> usize {
+        self.term.grid().history_size()
+    }
+
+    pub fn display_offset(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+
+    pub fn scroll_display_up(&mut self, lines: usize) {
+        self.term.scroll_display(Scroll::Delta(lines as i32));
+    }
+
+    pub fn scroll_display_down(&mut self, lines: usize) {
+        self.term.scroll_display(Scroll::Delta(-(lines as i32)));
+    }
+
+    pub fn scroll_display_top(&mut self) {
+        self.term.scroll_display(Scroll::Top);
+    }
+
+    pub fn scroll_display_bottom(&mut self) {
+        self.term.scroll_display(Scroll::Bottom);
     }
 }
 
@@ -126,5 +166,22 @@ mod tests {
         assert_eq!(engine.size(), (100, 30));
         assert!(engine.line_text(29).is_some());
         assert!(engine.line_text(30).is_none());
+    }
+
+    #[test]
+    fn scrollback_viewport_can_scroll() {
+        let mut engine = TerminalEngine::with_scrollback(20, 3, 100);
+        // Generate enough lines to push into history.
+        for i in 0..10 {
+            engine.process_bytes(format!("line{i}\r\n").as_bytes());
+        }
+        let bottom = engine.visible_text();
+        // Scroll up and ensure viewport content differs (history visible).
+        engine.scroll_display_up(3);
+        assert!(engine.display_offset() > 0);
+        let scrolled = engine.visible_text();
+        assert_ne!(bottom, scrolled);
+        engine.scroll_display_bottom();
+        assert_eq!(engine.display_offset(), 0);
     }
 }

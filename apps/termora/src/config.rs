@@ -117,6 +117,7 @@ pub struct SessionConfig {
     pub rows: u16,
     pub term: String,
     pub colorterm: Option<String>,
+    pub scrollback_lines: usize,
 }
 
 impl Default for SessionConfig {
@@ -140,6 +141,7 @@ impl SessionConfig {
             rows: cfg.window.rows,
             term: cfg.terminal.term.clone(),
             colorterm: cfg.terminal.colorterm.clone(),
+            scrollback_lines: cfg.terminal.scrollback_lines,
         }
     }
 }
