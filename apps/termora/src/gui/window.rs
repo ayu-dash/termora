@@ -151,6 +151,7 @@ pub fn build_ui(app: &Application) {
     drawing_area.add_controller(key_controller);
 
     // Mouse selection (left button drag).
+    // Selection drag. If drag starts inside an existing selection, keep it so DragSource can drag it out.
     let drag_gesture = GestureDrag::new();
     drag_gesture.set_button(gdk::BUTTON_PRIMARY);
     let selection_drag_begin = selection_rc.clone();
@@ -160,9 +161,17 @@ pub fn build_ui(app: &Application) {
     drag_gesture.connect_drag_begin(move |_gesture, x, y| {
         let pos = point_to_cell(x, y, &metrics_drag_begin, &session_drag_begin);
         if let Ok(mut sel) = selection_drag_begin.try_borrow_mut() {
-            sel.anchor = pos;
-            sel.end = pos;
-            sel.active = true;
+            let inside_existing = pos
+                .zip(sel.normalized())
+                .is_some_and(|(p, _)| sel.contains(p.row, p.col));
+            if inside_existing {
+                // Preserve selection for drag-out; do not start a new selection range.
+                sel.active = false;
+            } else {
+                sel.anchor = pos;
+                sel.end = pos;
+                sel.active = true;
+            }
         }
         drawing_drag_begin.grab_focus();
         drawing_drag_begin.queue_draw();
@@ -191,9 +200,10 @@ pub fn build_ui(app: &Application) {
     let drawing_drag_end = drawing_area.clone();
     drag_gesture.connect_drag_end(move |_gesture, _off_x, _off_y| {
         if let Ok(mut sel) = selection_drag_end.try_borrow_mut() {
+            let was_active = sel.active;
             sel.active = false;
-            // Clear empty selection (click without drag).
-            if sel.anchor == sel.end {
+            // Clear empty selection (click without drag) when creating a new selection.
+            if was_active && sel.anchor == sel.end {
                 sel.clear();
             }
         }
