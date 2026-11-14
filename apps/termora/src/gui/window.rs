@@ -99,36 +99,21 @@ pub fn build_ui(app: &Application) {
     });
 
     // Drag and drop: insert file paths as safely quoted text (no execution).
-    // Accept dropped URI lists (common for file managers) as plain text.
-    let drop_target = DropTarget::new(glib::types::Type::STRING, gdk::DragAction::COPY);
-    let session_drop = session_rc.clone();
-    drop_target.connect_drop(move |_target, value, _x, _y| {
+    // Accept text/uri-list payloads (common for file managers, including folders).
+    let drop_text = DropTarget::new(glib::types::Type::STRING, gdk::DragAction::COPY);
+    let session_drop_text = session_rc.clone();
+    drop_text.connect_drop(move |_target, value, _x, _y| {
         let Ok(text) = value.get::<String>() else {
             return false;
         };
-        let paths: Vec<String> = text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .filter_map(|line| {
-                // Parse file URIs (e.g. file:///path%20with%20spaces) into local paths.
-                if let Ok((path, _hostname)) = glib::filename_from_uri(line) {
-                    Some(path.to_string_lossy().into_owned())
-                } else {
-                    line.strip_prefix("file:").map(|rest| rest.to_string())
-                }
-            })
-            .collect();
+        let paths = paths_from_uri_list_text(&text);
         if paths.is_empty() {
             return false;
         }
-        let quoted = quote_posix_shell_paths(paths.iter().map(|s| s.as_str()));
-        if let Ok(mut s) = session_drop.try_borrow_mut() {
-            let _ = s.write(quoted.as_bytes());
-        }
+        insert_paths(&session_drop_text, &paths);
         true
     });
-    drawing_area.add_controller(drop_target);
+    drawing_area.add_controller(drop_text);
 
     let container = GtkBox::new(Orientation::Vertical, 0);
     container.append(&drawing_area);
@@ -143,6 +128,56 @@ pub fn build_ui(app: &Application) {
 
     window.present();
     drawing_area.grab_focus();
+}
+
+fn insert_paths(session: &Rc<RefCell<TerminalSession>>, paths: &[String]) {
+    let quoted = quote_posix_shell_paths(paths.iter().map(|s| s.as_str()));
+    if let Ok(mut s) = session.try_borrow_mut() {
+        let _ = s.write(quoted.as_bytes());
+    }
+}
+
+fn paths_from_uri_list_text(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|line| {
+            if let Ok((path, _hostname)) = glib::filename_from_uri(line) {
+                Some(path.to_string_lossy().into_owned())
+            } else if let Some(rest) = line.strip_prefix("file://") {
+                Some(percent_decode_uri_path(rest))
+            } else {
+                line.strip_prefix("file:").map(percent_decode_uri_path)
+            }
+        })
+        .collect()
+}
+
+fn percent_decode_uri_path(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((h << 4) | l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn draw_terminal(
