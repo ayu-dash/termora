@@ -111,6 +111,7 @@ struct SearchUi {
     container: gtk4::Box,
     last_match: Rc<RefCell<Option<(i32, usize)>>>,
     query: Rc<RefCell<String>>,
+    target_area: Rc<RefCell<Option<DrawingArea>>>,
 }
 
 fn focused_runtime(split_state: &Rc<RefCell<SplitState>>) -> Option<PaneRuntime> {
@@ -138,9 +139,11 @@ fn perform_search(
     *search_ui.query.borrow_mut() = query.to_string();
     if query.is_empty() {
         *search_ui.last_match.borrow_mut() = None;
+        *search_ui.target_area.borrow_mut() = None;
         return;
     }
     let Some(rt) = focused_runtime(split_state) else {
+        *search_ui.target_area.borrow_mut() = None;
         return;
     };
     let Ok(mut sess) = rt.session.try_borrow_mut() else {
@@ -165,6 +168,7 @@ fn perform_search(
 
     if let Some((line, col)) = sess.engine.search(query, start, forward) {
         *search_ui.last_match.borrow_mut() = Some((line, col));
+        *search_ui.target_area.borrow_mut() = Some(rt.drawing_area.clone());
         // Scroll to show match with context.
         let rows_i = rows as i32;
         let target_top = line - (rows_i / 4).max(0);
@@ -180,6 +184,7 @@ fn perform_search(
         rt.drawing_area.queue_draw();
     } else {
         *search_ui.last_match.borrow_mut() = None;
+        *search_ui.target_area.borrow_mut() = None;
     }
 }
 
@@ -1381,6 +1386,7 @@ pub fn build_ui(app: &Application) {
         container: search_container.clone(),
         last_match: Rc::new(RefCell::new(None)),
         query: Rc::new(RefCell::new(String::new())),
+        target_area: Rc::new(RefCell::new(None)),
     });
 
     // Top area: dynamic title of focused pane + space for window controls.
@@ -1559,6 +1565,7 @@ pub fn build_ui(app: &Application) {
         search_entry.connect_changed(move |_entry| {
             // Query text changed; clear stale match highlight until next search action.
             *search_ui_changed.last_match.borrow_mut() = None;
+            *search_ui_changed.target_area.borrow_mut() = None;
         });
         let split_for_search = split_state.clone();
         let search_ui_search = search_ui_rc.clone();
@@ -1571,6 +1578,7 @@ pub fn build_ui(app: &Application) {
         search_entry.connect_stop_search(move |_entry| {
             search_ui_stop.container.set_visible(false);
             *search_ui_stop.last_match.borrow_mut() = None;
+            *search_ui_stop.target_area.borrow_mut() = None;
             search_ui_stop.query.borrow_mut().clear();
             focus_focused_or_first_pane(&split_for_stop);
         });
@@ -1582,6 +1590,7 @@ pub fn build_ui(app: &Application) {
             if keyval == Key::Escape {
                 search_ui_key.container.set_visible(false);
                 *search_ui_key.last_match.borrow_mut() = None;
+                *search_ui_key.target_area.borrow_mut() = None;
                 search_ui_key.query.borrow_mut().clear();
                 focus_focused_or_first_pane(&split_for_key_search);
                 return glib::Propagation::Stop;
@@ -1949,9 +1958,18 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
     let viewport = s.engine.render_viewport(ctx.palette);
     drop(s);
 
-    // Current search match highlight (focused pane while search UI visible).
-    let search_match: Option<(i32, usize, usize)> =
-        if ctx.search_ui.container.is_visible() && ctx.drawing_area.has_focus() {
+    // Current search match highlight (on matched pane while search UI visible).
+    let search_match: Option<(i32, usize, usize)> = if ctx.search_ui.container.is_visible() {
+        let is_target = ctx
+            .search_ui
+            .target_area
+            .borrow()
+            .as_ref()
+            .is_some_and(|t| t == ctx.drawing_area)
+            || ctx.drawing_area.has_focus();
+        if !is_target {
+            None
+        } else {
             let q = ctx.search_ui.query.borrow();
             let qlen = q.chars().count();
             if qlen == 0 {
@@ -1962,9 +1980,10 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
                     .borrow()
                     .map(|(line, col)| (line, col, qlen))
             }
-        } else {
-            None
-        };
+        }
+    } else {
+        None
+    };
 
     // Clip drawing to terminal content area to avoid visual overflow.
     let content_w = (width as f64 - CONTENT_PADDING_X * 2.0).max(0.0);
