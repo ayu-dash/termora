@@ -342,7 +342,7 @@ pub fn build_ui(app: &Application) {
 
     // Reserve top area for floating controls so terminal text is not covered.
     let top_spacer = GtkBox::new(Orientation::Horizontal, 0);
-    top_spacer.set_size_request(-1, 40);
+    top_spacer.set_size_request(-1, 32);
     top_spacer.add_css_class("termora-top-inset");
     let content_box = GtkBox::new(Orientation::Vertical, 0);
     content_box.append(&top_spacer);
@@ -352,7 +352,7 @@ pub fn build_ui(app: &Application) {
     overlay.set_child(Some(&content_box));
 
     // "Dynamic island" style floating window controls at top-right.
-    let controls_pill = GtkBox::new(Orientation::Horizontal, 4);
+    let controls_pill = GtkBox::new(Orientation::Horizontal, 2);
     controls_pill.add_css_class("termora-dynamic-island");
 
     let minimize_btn = gtk4::Button::from_icon_name("window-minimize-symbolic");
@@ -375,7 +375,7 @@ pub fn build_ui(app: &Application) {
     controls_handle.set_child(Some(&controls_pill));
     controls_handle.set_halign(gtk4::Align::End);
     controls_handle.set_valign(gtk4::Align::Start);
-    controls_handle.set_margin_top(6);
+    controls_handle.set_margin_top(4);
     controls_handle.set_margin_end(8);
     overlay.add_overlay(&controls_handle);
 
@@ -419,15 +419,16 @@ pub fn build_ui(app: &Application) {
              .termora-dynamic-island { \
                 background-color: rgba(30, 30, 34, 0.92); \
                 border-radius: 999px; \
-                padding: 4px 8px; \
+                padding: 2px 6px; \
                 margin: 0; \
                 border: none; \
-                box-shadow: 0 4px 16px rgba(0,0,0,0.35); \
+                box-shadow: 0 3px 12px rgba(0,0,0,0.30); \
              } \
              .termora-dynamic-island .island-btn { \
-                min-height: 24px; min-width: 24px; padding: 2px 4px; margin: 0; \
+                min-height: 18px; min-width: 18px; padding: 1px 3px; margin: 0; \
                 border-radius: 999px; border: none; box-shadow: none; \
                 background: transparent; background-image: none; outline: none; \
+                -gtk-icon-size: 12px; \
              } \
              .termora-dynamic-island .island-btn:hover { background-color: rgba(255,255,255,0.12); } \
              .termora-dynamic-island .island-btn:active { background-color: rgba(255,255,255,0.18); } \
