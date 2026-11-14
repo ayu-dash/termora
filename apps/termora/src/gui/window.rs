@@ -876,12 +876,26 @@ fn create_pane(
     });
     drawing_area.add_controller(drag_gesture);
 
+    // Track pointer position for accurate mouse reporting (e.g. wheel events).
+    let last_pointer: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
+    let motion_controller = gtk4::EventControllerMotion::new();
+    let last_pointer_motion = last_pointer.clone();
+    motion_controller.connect_motion(move |_ctrl, x, y| {
+        last_pointer_motion.set(Some((x, y)));
+    });
+    let last_pointer_leave = last_pointer.clone();
+    motion_controller.connect_leave(move |_ctrl| {
+        last_pointer_leave.set(None);
+    });
+    drawing_area.add_controller(motion_controller);
+
     // Mouse wheel / touchpad scrolling: scrollback locally, or report to app when mouse mode active.
     let scroll_controller =
         gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
     let session_scroll = session_rc.clone();
     let drawing_scroll = drawing_area.clone();
     let metrics_scroll = metrics.clone();
+    let last_pointer_scroll = last_pointer.clone();
     scroll_controller.connect_scroll(move |_ctrl, dx, dy| {
         if dy == 0.0 && dx == 0.0 {
             return glib::Propagation::Proceed;
@@ -903,10 +917,14 @@ fn create_pane(
             .unwrap_or((false, false));
 
         if mouse_reporting && !shift {
-            // Report wheel as mouse buttons (64 up, 65 down) at current pointer position if possible.
-            // Without precise coords from scroll event, use center-ish fallback (1,1) is bad; try pointer.
-            let (col, row) = pointer_cell_1based(&drawing_scroll, &metrics_scroll, &session_scroll)
-                .unwrap_or((1, 1));
+            // Report wheel as mouse buttons (64 up, 65 down) at tracked pointer position.
+            let (col, row) = pointer_cell_1based(
+                &drawing_scroll,
+                &metrics_scroll,
+                &session_scroll,
+                &last_pointer_scroll,
+            )
+            .unwrap_or((1, 1));
             let count = dy.abs().ceil().max(1.0) as usize;
             let button = if dy < 0.0 { 64 } else { 65 };
             let mut buf = Vec::new();
@@ -1781,8 +1799,9 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
                 cell.style.italic,
                 cell.style.dim,
                 cell.style.strikeout,
-                cell.style.has_any_underline(),
+                cell.style.has_any_underline() || cell.hyperlink.is_some(),
                 cell.underline_color,
+                cell.hyperlink.is_some(),
             );
             let mut text = String::new();
             let mut run_cells = 0usize;
@@ -1800,8 +1819,9 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
                     cc.style.italic,
                     cc.style.dim,
                     cc.style.strikeout,
-                    cc.style.has_any_underline(),
+                    cc.style.has_any_underline() || cc.hyperlink.is_some(),
                     cc.underline_color,
+                    cc.hyperlink.is_some(),
                 );
                 if cc.fg != fg || k != style_key {
                     break;
@@ -2040,11 +2060,20 @@ fn detect_link_target_at(
 
 fn pointer_cell_1based(
     _drawing_area: &DrawingArea,
-    _metrics: &Rc<RefCell<CellMetrics>>,
+    metrics: &Rc<RefCell<CellMetrics>>,
     session: &Rc<RefCell<TerminalSession>>,
+    last_pointer: &Rc<Cell<Option<(f64, f64)>>>,
 ) -> Option<(u16, u16)> {
-    // TODO: map current pointer position to terminal cell for mouse reporting.
-    // Use current cursor/cell as a safe fallback when reporting is needed.
+    if let Some((x, y)) = last_pointer.get() {
+        if let Some(pos) = point_to_cell(x, y, metrics, session) {
+            let s = session.borrow();
+            let row_vp = pos.row + s.engine.display_offset() as i32;
+            let row = (row_vp.max(0) as u16).saturating_add(1).max(1);
+            let col = (pos.col as u16).saturating_add(1).max(1);
+            return Some((col, row));
+        }
+    }
+    // Fallback: cursor cell.
     let (line, col) = session.borrow().engine.cursor();
     let col1 = (col as u16).saturating_add(1).max(1);
     let row1 = if line >= 0 { (line as u16) + 1 } else { 1 };

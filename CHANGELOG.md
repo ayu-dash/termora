@@ -23,7 +23,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Pane/session lifecycle improvements: stop pane polling and terminate child process when a split pane is closed, and show `[exited]`/`[failed]` status in the focused pane title when the session ends.
 - Basic mouse reporting in GUI (wheel and left-button press/drag/release forwarded when terminal mouse mode is enabled, with SGR/non-SGR encoding and motion reporting when supported). Hold `Shift` to bypass app mouse reporting for local selection/scroll behavior.
 - Improved keyboard input handling in GUI for common terminal modes: application cursor keys (DECCKM), application keypad variants (including keypad enter/arrows/home/end where applicable), `Shift+Tab` (backtab), and `Alt+Backspace`.
-- Initial hyperlink & text actions: track OSC 8 hyperlinks from terminal cells and open links/paths via `Ctrl+Click` (OSC 8 URI, or heuristic detection of `http(s)://`/`file://` URLs and existing absolute/`~` paths in the clicked line).
+- Initial hyperlink & text actions: track OSC 8 hyperlinks from terminal cells, render them with underline indication, and open links/paths via `Ctrl+Click` (OSC 8 URI, or heuristic detection of `http(s)://`/`file://` URLs and existing absolute/`~` paths in the clicked line).
+- Mouse reporting improvement: track pointer position in GUI to map wheel mouse-report events to the hovered cell more accurately (fallback to cursor when unavailable).
 - Initial notification/attention and clipboard integration: bell events mark pane attention (`[!]` in title when the pane is not focused), and OSC 52 clipboard store requests are applied to system/primary clipboard (best-effort). `Ctrl+Shift+V` now falls back to image paste by saving clipboard image data to a temporary PNG and inserting its path (raw, bracketed-paste wrapped when enabled) when no text is available.
 
 ### Known limitations
