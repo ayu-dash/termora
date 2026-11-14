@@ -342,7 +342,7 @@ pub fn build_ui(app: &Application) {
 
     // Reserve top area for floating controls so terminal text is not covered.
     let top_spacer = GtkBox::new(Orientation::Horizontal, 0);
-    top_spacer.set_size_request(-1, 32);
+    top_spacer.set_size_request(-1, 28);
     top_spacer.add_css_class("termora-top-inset");
     let content_box = GtkBox::new(Orientation::Vertical, 0);
     content_box.add_css_class("termora-surface-frame");
@@ -360,9 +360,11 @@ pub fn build_ui(app: &Application) {
     let minimize_btn = gtk4::Button::from_icon_name("window-minimize-symbolic");
     minimize_btn.add_css_class("flat");
     minimize_btn.add_css_class("island-btn");
+    minimize_btn.add_css_class("minimize");
     let maximize_btn = gtk4::Button::from_icon_name("window-maximize-symbolic");
     maximize_btn.add_css_class("flat");
     maximize_btn.add_css_class("island-btn");
+    maximize_btn.add_css_class("maximize");
     let close_btn = gtk4::Button::from_icon_name("window-close-symbolic");
     close_btn.add_css_class("flat");
     close_btn.add_css_class("island-btn");
@@ -377,8 +379,8 @@ pub fn build_ui(app: &Application) {
     controls_handle.set_child(Some(&controls_pill));
     controls_handle.set_halign(gtk4::Align::End);
     controls_handle.set_valign(gtk4::Align::Start);
-    controls_handle.set_margin_top(4);
-    controls_handle.set_margin_end(8);
+    controls_handle.set_margin_top(10);
+    controls_handle.set_margin_end(12);
     overlay.add_overlay(&controls_handle);
 
     let window = ApplicationWindow::builder()
@@ -427,23 +429,25 @@ pub fn build_ui(app: &Application) {
              .termora-top-inset { background-color: transparent; } \
              .termora-surface { background-color: transparent; } \
              .termora-dynamic-island { \
-                background-color: rgba(40, 40, 44, 0.94); \
-                border-radius: 999px; \
-                padding: 5px 8px; \
+                background: transparent; background-image: none; \
+                border-radius: 0; \
+                padding: 0; \
                 margin: 0; \
-                border: 1px solid rgba(255, 255, 255, 0.06); \
-                box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28); \
+                border: none; \
+                box-shadow: none; \
              } \
              .termora-dynamic-island .island-btn { \
-                min-height: 22px; min-width: 22px; padding: 0; margin: 0; \
+                min-height: 14px; min-width: 14px; padding: 0; margin: 0; \
                 border-radius: 999px; border: none; box-shadow: none; \
-                background: transparent; background-image: none; outline: none; \
-                -gtk-icon-size: 12px; \
-                color: rgba(245, 245, 245, 0.92); \
+                background-image: none; outline: none; \
+                -gtk-icon-size: 0px; \
+                color: transparent; \
              } \
-             .termora-dynamic-island .island-btn:hover { background-color: rgba(255,255,255,0.10); } \
-             .termora-dynamic-island .island-btn:active { background-color: rgba(255,255,255,0.16); } \
-             .termora-dynamic-island .island-btn.close:hover { background-color: rgba(232, 92, 92, 0.90); color: white; }",
+             .termora-dynamic-island .island-btn.close { background-color: #ff5f57; } \
+             .termora-dynamic-island .island-btn.minimize { background-color: #febc2e; } \
+             .termora-dynamic-island .island-btn.maximize { background-color: #28c840; } \
+             .termora-dynamic-island .island-btn:hover { filter: brightness(0.92); } \
+             .termora-dynamic-island .island-btn:active { filter: brightness(0.85); }",
         );
         gtk4::style_context_add_provider_for_display(
             &display,
