@@ -407,12 +407,17 @@ pub fn build_ui(app: &Application) {
                 background-color: rgba(30, 30, 34, 0.92); \
                 border-radius: 999px; \
                 padding: 4px 8px; \
+                margin: 0; \
+                border: none; \
                 box-shadow: 0 4px 16px rgba(0,0,0,0.35); \
              } \
              .termora-dynamic-island .island-btn { \
-                min-height: 24px; min-width: 24px; padding: 2px; margin: 0; border-radius: 999px; \
+                min-height: 24px; min-width: 24px; padding: 2px 4px; margin: 0; \
+                border-radius: 999px; border: none; box-shadow: none; \
+                background: transparent; background-image: none; outline: none; \
              } \
              .termora-dynamic-island .island-btn:hover { background-color: rgba(255,255,255,0.12); } \
+             .termora-dynamic-island .island-btn:active { background-color: rgba(255,255,255,0.18); } \
              .termora-dynamic-island .island-btn.close:hover { background-color: rgba(220, 80, 80, 0.85); }",
         );
         gtk4::style_context_add_provider_for_display(
