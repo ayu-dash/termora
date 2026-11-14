@@ -49,7 +49,7 @@ cargo run -p termora -- --print-default-config
 cargo run -p termora -- --help
 ```
 
-> **GUI:** built with GTK4 (feature `gui`, enabled by default). Requires GTK4 development/runtime libraries available on the system (verified with `pkg-config --modversion gtk4`). The current GUI provides a basic terminal view with configurable 16-color ANSI palette and SGR-aware rendering (colors and common text attributes such as bold/bright, dim, italic, underline/strikeout where supported), keyboard input forwarding, PTY polling/resize, and drag-and-drop of files (URI list → safely quoted path insertion, no auto-exec). Rendering fidelity/compatibility/UX are still evolving and require manual validation across environments.
+> **GUI:** built with GTK4 (feature `gui`, enabled by default). Requires GTK4 development/runtime libraries available on the system (verified with `pkg-config --modversion gtk4`). The current GUI provides a basic terminal view with configurable 16-color ANSI palette and SGR-aware rendering (colors and common text attributes such as bold/bright, dim, italic, underline/strikeout where supported), keyboard input forwarding, PTY polling/resize, file drag-and-drop (URI list → safely quoted path insertion, no auto-exec), and a basic single shell split (`Ctrl+Shift+D` vertical, `Ctrl+Shift+E` horizontal). Rendering fidelity/compatibility/UX are still evolving and require manual validation across environments.
 
 ## Configuration
 

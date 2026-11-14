@@ -83,10 +83,24 @@ struct DrawContext<'a> {
     font_size: f32,
 }
 
-pub fn build_ui(app: &Application) {
-    let app_cfg = AppConfig::load_default_path().unwrap_or_default();
-    let session_cfg = SessionConfig::from_app_config(&app_cfg);
-    let palette = app_cfg.colors.clone();
+struct Pane {
+    widget: gtk4::Box,
+    drawing_area: DrawingArea,
+}
+
+struct SplitState {
+    root_holder: gtk4::Box,
+    /// The pane container currently occupying the root (single pane box or split child).
+    main_pane_container: gtk4::Box,
+    is_split: bool,
+}
+
+fn create_pane(
+    app_cfg: &AppConfig,
+    palette_rc: &Rc<ColorConfig>,
+    split_state: &Rc<RefCell<SplitState>>,
+) -> Option<Pane> {
+    let session_cfg = SessionConfig::from_app_config(app_cfg);
     let font_family = app_cfg.font.family.clone();
     let font_size = app_cfg.font.size;
 
@@ -94,7 +108,7 @@ pub fn build_ui(app: &Application) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("Failed to spawn terminal session: {e:#}");
-            return;
+            return None;
         }
     };
 
@@ -110,7 +124,6 @@ pub fn build_ui(app: &Application) {
     }));
     let session_rc = Rc::new(RefCell::new(session));
     let selection_rc = Rc::new(RefCell::new(Selection::default()));
-    let palette_rc = Rc::new(palette);
 
     let metrics_draw = metrics.clone();
     let session_draw = session_rc.clone();
@@ -129,17 +142,72 @@ pub fn build_ui(app: &Application) {
         draw_terminal(cr, width, height, &ctx);
     });
 
-    // Keyboard input -> PTY (and copy selection shortcut).
+    // Keyboard input -> PTY (and copy/split shortcuts).
     let key_controller = gtk4::EventControllerKey::new();
     let session_key = session_rc.clone();
     let selection_key = selection_rc.clone();
     let drawing_key = drawing_area.clone();
+    let split_for_key = split_state.clone();
+    let app_cfg_for_key = app_cfg.clone();
+    let palette_for_key = palette_rc.clone();
     key_controller.connect_key_pressed(move |_ctrl, keyval, _keycode, modifier| {
         let ctrl = modifier.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = modifier.contains(gdk::ModifierType::SHIFT_MASK);
-        // Ctrl+Shift+C: copy selection if present.
+
+        // Ctrl+Shift+D: split vertically (side-by-side), once.
         if ctrl && shift {
             if let Some(ch) = keyval.to_unicode() {
+                if ch == 'D' || ch == 'd' {
+                    let already_split = split_for_key
+                        .try_borrow()
+                        .map(|s| s.is_split)
+                        .unwrap_or(true);
+                    if !already_split {
+                        if let Some(new_pane) =
+                            create_pane(&app_cfg_for_key, &palette_for_key, &split_for_key)
+                        {
+                            if let Ok(mut st) = split_for_key.try_borrow_mut() {
+                                let paned = gtk4::Paned::new(Orientation::Horizontal);
+                                paned.set_hexpand(true);
+                                paned.set_vexpand(true);
+                                paned.set_wide_handle(true);
+                                paned.set_start_child(Some(&st.main_pane_container));
+                                paned.set_end_child(Some(&new_pane.widget));
+                                st.root_holder.remove(&st.main_pane_container);
+                                st.root_holder.append(&paned);
+                                st.is_split = true;
+                                new_pane.drawing_area.grab_focus();
+                            }
+                        }
+                    }
+                    return glib::Propagation::Stop;
+                }
+                if ch == 'E' || ch == 'e' {
+                    let already_split = split_for_key
+                        .try_borrow()
+                        .map(|s| s.is_split)
+                        .unwrap_or(true);
+                    if !already_split {
+                        if let Some(new_pane) =
+                            create_pane(&app_cfg_for_key, &palette_for_key, &split_for_key)
+                        {
+                            if let Ok(mut st) = split_for_key.try_borrow_mut() {
+                                let paned = gtk4::Paned::new(Orientation::Vertical);
+                                paned.set_hexpand(true);
+                                paned.set_vexpand(true);
+                                paned.set_wide_handle(true);
+                                paned.set_start_child(Some(&st.main_pane_container));
+                                paned.set_end_child(Some(&new_pane.widget));
+                                st.root_holder.remove(&st.main_pane_container);
+                                st.root_holder.append(&paned);
+                                st.is_split = true;
+                                new_pane.drawing_area.grab_focus();
+                            }
+                        }
+                    }
+                    return glib::Propagation::Stop;
+                }
+                // Ctrl+Shift+C: copy selection if present.
                 if ch == 'C' || ch == 'c' {
                     let text = {
                         let sel = selection_key.borrow();
@@ -172,8 +240,7 @@ pub fn build_ui(app: &Application) {
     });
     drawing_area.add_controller(key_controller);
 
-    // Mouse selection (left button drag).
-    // Selection drag. If drag starts inside an existing selection, keep it so DragSource can drag it out.
+    // Mouse selection (left button drag) + auto-scroll when dragging past edges.
     let drag_gesture = GestureDrag::new();
     drag_gesture.set_button(gdk::BUTTON_PRIMARY);
     let drag_last_pos: Rc<RefCell<Option<(f64, f64)>>> = Rc::new(RefCell::new(None));
@@ -193,7 +260,6 @@ pub fn build_ui(app: &Application) {
                 .zip(sel.normalized())
                 .is_some_and(|(p, _)| sel.contains_grid(p.row, p.col));
             if inside_existing {
-                // Preserve selection for drag-out; do not start a new selection range.
                 sel.active = false;
             } else {
                 sel.anchor = pos;
@@ -205,7 +271,6 @@ pub fn build_ui(app: &Application) {
         if let Ok(mut lp) = drag_last_begin.try_borrow_mut() {
             *lp = Some((x, y));
         }
-        // Auto-scroll while drag-selecting beyond viewport edges.
         if started_selection {
             if let Ok(mut t) = drag_timer_begin.try_borrow_mut() {
                 if t.is_none() {
@@ -246,7 +311,6 @@ pub fn build_ui(app: &Application) {
                                     sess.engine.scroll_display_down(step);
                                 }
                             }
-                            // Extend selection end to the edge row in the (now shifted) viewport.
                             let edge_y = if y < 0.0 { 0.0 } else { (h - 1.0).max(0.0) };
                             let pos = point_to_cell(x, edge_y, &metrics_t, &session_t);
                             if let Ok(mut sel) = selection_t.try_borrow_mut() {
@@ -284,7 +348,6 @@ pub fn build_ui(app: &Application) {
                     sel.end = pos;
                 }
             }
-            // Immediate step when dragging beyond edges (in addition to periodic timer).
             let h = drawing_drag_update.height() as f64;
             if y < 0.0 || y > h {
                 if let Ok(mut sess) = session_drag_update.try_borrow_mut() {
@@ -315,9 +378,6 @@ pub fn build_ui(app: &Application) {
             let was_active = sel.active;
             sel.active = false;
             let click_without_drag = off_x.abs() < 2.0 && off_y.abs() < 2.0;
-            // A plain click (no drag) should clear selection.
-            // - clicking inside existing selection: deselect
-            // - clicking elsewhere: cancel the empty selection started on press
             if click_without_drag || (was_active && sel.anchor == sel.end) {
                 sel.clear();
             }
@@ -386,7 +446,7 @@ pub fn build_ui(app: &Application) {
         }
     });
 
-    // Drag source: allow dragging selected text (and file URIs for existing paths) out of terminal.
+    // Drag source (text/paths out).
     let drag_source = DragSource::new();
     drag_source.set_actions(gdk::DragAction::COPY);
     let session_src = session_rc.clone();
@@ -406,7 +466,6 @@ pub fn build_ui(app: &Application) {
                 let s = session_src.borrow();
                 (selected_text(&s, &sel), true)
             } else if current_modifiers.contains(gdk::ModifierType::ALT_MASK) {
-                // Alt+drag: smart drag-out of file/path under cursor without prior selection.
                 let s = session_src.borrow();
                 (text_at_point_for_path(x, y, &s, &metrics_src), false)
             } else {
@@ -414,10 +473,7 @@ pub fn build_ui(app: &Application) {
             }
         };
 
-        let Some(text) = text else {
-            // No eligible drag payload: allow normal text selection.
-            return None;
-        };
+        let text = text?;
 
         let paths = selected_existing_paths(&text);
         if paths.is_empty() {
@@ -442,7 +498,6 @@ pub fn build_ui(app: &Application) {
             paths,
             uri_text
         );
-        // Prefer complete path info for text fallbacks (some targets use text instead of file URIs).
         let full_paths_text = paths
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
@@ -450,7 +505,6 @@ pub fn build_ui(app: &Application) {
             .join("\n");
         let bytes_text_full = glib::Bytes::from_owned(full_paths_text.into_bytes());
         let bytes_uri = glib::Bytes::from_owned(uri_text.into_bytes());
-
         let providers = vec![
             gdk::ContentProvider::for_bytes("text/uri-list", &bytes_uri),
             gdk::ContentProvider::for_bytes("text/plain;charset=utf-8", &bytes_text_full),
@@ -459,7 +513,7 @@ pub fn build_ui(app: &Application) {
     });
     drawing_area.add_controller(drag_source);
 
-    // Drag and drop (target): insert file paths as safely quoted text (no execution).
+    // Drop target: insert file paths as safely quoted text (no execution).
     let drop_text = DropTarget::new(glib::types::Type::STRING, gdk::DragAction::COPY);
     let session_drop_text = session_rc.clone();
     drop_text.connect_drop(move |_target, value, _x, _y| {
@@ -485,6 +539,40 @@ pub fn build_ui(app: &Application) {
     });
     drawing_area.add_controller(drop_text);
 
+    let pane_box = GtkBox::new(Orientation::Vertical, 0);
+    pane_box.set_hexpand(true);
+    pane_box.set_vexpand(true);
+    pane_box.append(&drawing_area);
+
+    Some(Pane {
+        widget: pane_box,
+        drawing_area,
+    })
+}
+
+pub fn build_ui(app: &Application) {
+    let app_cfg = AppConfig::load_default_path().unwrap_or_default();
+    let palette_rc = Rc::new(app_cfg.colors.clone());
+
+    let root_holder = GtkBox::new(Orientation::Vertical, 0);
+    root_holder.set_hexpand(true);
+    root_holder.set_vexpand(true);
+    let split_state = Rc::new(RefCell::new(SplitState {
+        root_holder: root_holder.clone(),
+        main_pane_container: GtkBox::new(Orientation::Vertical, 0),
+        is_split: false,
+    }));
+
+    let pane = match create_pane(&app_cfg, &palette_rc, &split_state) {
+        Some(p) => p,
+        None => return,
+    };
+    {
+        let mut st = split_state.borrow_mut();
+        st.main_pane_container = pane.widget.clone();
+    }
+    root_holder.append(&pane.widget);
+
     // Reserve top area for floating controls so terminal text is not covered.
     let top_spacer = GtkBox::new(Orientation::Horizontal, 0);
     top_spacer.set_size_request(-1, 30);
@@ -492,7 +580,7 @@ pub fn build_ui(app: &Application) {
     let content_box = GtkBox::new(Orientation::Vertical, 0);
     content_box.add_css_class("termora-surface-frame");
     content_box.append(&top_spacer);
-    content_box.append(&drawing_area);
+    content_box.append(&root_holder);
 
     let overlay = gtk4::Overlay::new();
     overlay.add_css_class("termora-overlay-root");
@@ -519,7 +607,6 @@ pub fn build_ui(app: &Application) {
     controls_pill.append(&maximize_btn);
     controls_pill.append(&close_btn);
 
-    // Allow dragging the window via the floating controls area.
     let controls_handle = gtk4::WindowHandle::new();
     controls_handle.set_child(Some(&controls_pill));
     controls_handle.set_halign(gtk4::Align::End);
@@ -535,11 +622,9 @@ pub fn build_ui(app: &Application) {
         .default_height(600)
         .child(&overlay)
         .build();
-    // Prevent resizing so small that terminal content/controls become unreadable.
     window.set_size_request(360, 220);
     window.add_css_class("termora-window");
 
-    // Hide default header bar; controls are provided by floating pill.
     let empty_titlebar = GtkBox::new(Orientation::Horizontal, 0);
     empty_titlebar.set_visible(false);
     window.set_titlebar(Some(&empty_titlebar));
@@ -606,7 +691,8 @@ pub fn build_ui(app: &Application) {
              .termora-dynamic-island .island-btn.minimize {{ background-color: #febc2e; }} \
              .termora-dynamic-island .island-btn.maximize {{ background-color: #28c840; }} \
              .termora-dynamic-island .island-btn:hover {{ filter: brightness(0.92); }} \
-             .termora-dynamic-island .island-btn:active {{ filter: brightness(0.85); }}",
+             .termora-dynamic-island .island-btn:active {{ filter: brightness(0.85); }} \
+             paned > separator {{ background-color: rgba(255,255,255,0.08); min-width: 2px; min-height: 2px; }}",
             bg = bg_css
         ));
         gtk4::style_context_add_provider_for_display(
@@ -617,7 +703,7 @@ pub fn build_ui(app: &Application) {
     }
 
     window.present();
-    drawing_area.grab_focus();
+    pane.drawing_area.grab_focus();
 }
 
 fn point_to_cell(
