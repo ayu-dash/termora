@@ -168,6 +168,7 @@ fn create_pane(
     app_cfg: &AppConfig,
     palette_rc: &Rc<ColorConfig>,
     split_state: &Rc<RefCell<SplitState>>,
+    title_label: &Rc<gtk4::Label>,
 ) -> Option<Pane> {
     let session_cfg = SessionConfig::from_app_config(app_cfg);
     let font_family = app_cfg.font.family.clone();
@@ -219,6 +220,7 @@ fn create_pane(
     let split_for_key = split_state.clone();
     let app_cfg_for_key = app_cfg.clone();
     let palette_for_key = palette_rc.clone();
+    let title_for_key = title_label.clone();
     key_controller.connect_key_pressed(move |_ctrl, keyval, _keycode, modifier| {
         let ctrl = modifier.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = modifier.contains(gdk::ModifierType::SHIFT_MASK);
@@ -360,9 +362,12 @@ fn create_pane(
                 }
                 // Ctrl+Shift+D: split focused pane vertically (side-by-side).
                 if ch == 'D' || ch == 'd' {
-                    if let Some(new_pane) =
-                        create_pane(&app_cfg_for_key, &palette_for_key, &split_for_key)
-                    {
+                    if let Some(new_pane) = create_pane(
+                        &app_cfg_for_key,
+                        &palette_for_key,
+                        &split_for_key,
+                        &title_for_key,
+                    ) {
                         let focus_da = new_pane.drawing_area.clone();
                         if let Some(leaf) = drawing_key
                             .parent()
@@ -408,9 +413,12 @@ fn create_pane(
                 }
                 // Ctrl+Shift+E: split focused pane horizontally (top/bottom).
                 if ch == 'E' || ch == 'e' {
-                    if let Some(new_pane) =
-                        create_pane(&app_cfg_for_key, &palette_for_key, &split_for_key)
-                    {
+                    if let Some(new_pane) = create_pane(
+                        &app_cfg_for_key,
+                        &palette_for_key,
+                        &split_for_key,
+                        &title_for_key,
+                    ) {
                         let focus_da = new_pane.drawing_area.clone();
                         if let Some(leaf) = drawing_key
                             .parent()
@@ -663,12 +671,28 @@ fn create_pane(
     });
     drawing_area.add_controller(scroll_controller);
 
-    // Poll PTY output and redraw.
+    // Poll PTY output and redraw; update title if focused.
     let drawing_poll = drawing_area.clone();
     let session_poll = session_rc.clone();
+    let title_poll = title_label.clone();
+    let last_title: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
     glib::timeout_add_local(Duration::from_millis(16), move || {
         if let Ok(mut s) = session_poll.try_borrow_mut() {
             let _ = s.poll(Duration::from_millis(0));
+        }
+        if drawing_poll.has_focus() {
+            let title = session_poll
+                .try_borrow()
+                .ok()
+                .and_then(|s| s.engine.title())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "Termora".to_string());
+            if let Ok(mut last) = last_title.try_borrow_mut() {
+                if *last != title {
+                    *last = title.clone();
+                    title_poll.set_text(&title);
+                }
+            }
         }
         drawing_poll.queue_draw();
         ControlFlow::Continue
@@ -792,11 +816,14 @@ fn create_pane(
     pane_box.add_css_class("termora-pane");
     pane_box.append(&drawing_area);
 
-    // Visual focus indicator for split panes (only when split).
+    // Visual focus indicator for split panes (only when split) and title updates.
     let pane_box_focus = pane_box.clone();
     let split_for_focus = split_state.clone();
+    let title_for_focus = title_label.clone();
+    let session_for_focus = session_rc.clone();
     drawing_area.connect_has_focus_notify(move |da| {
-        let show = da.has_focus()
+        let has_focus = da.has_focus();
+        let show = has_focus
             && split_for_focus
                 .try_borrow()
                 .map(|s| s.is_split)
@@ -805,6 +832,15 @@ fn create_pane(
             pane_box_focus.add_css_class("pane-focused");
         } else {
             pane_box_focus.remove_css_class("pane-focused");
+        }
+        if has_focus {
+            let title = session_for_focus
+                .try_borrow()
+                .ok()
+                .and_then(|s| s.engine.title())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "Termora".to_string());
+            title_for_focus.set_text(&title);
         }
     });
 
@@ -826,19 +862,33 @@ pub fn build_ui(app: &Application) {
         is_split: false,
     }));
 
-    let pane = match create_pane(&app_cfg, &palette_rc, &split_state) {
+    // Top area: dynamic title of focused pane + space for window controls.
+    let title_label = gtk4::Label::new(Some("Termora"));
+    title_label.set_halign(gtk4::Align::Start);
+    title_label.set_valign(gtk4::Align::Center);
+    title_label.set_hexpand(true);
+    title_label.set_ellipsize(pango::EllipsizeMode::End);
+    title_label.set_xalign(0.0);
+    title_label.set_margin_start(12);
+    title_label.set_margin_end(110);
+    title_label.add_css_class("termora-title-label");
+    let title_label_rc = Rc::new(title_label.clone());
+
+    let pane = match create_pane(&app_cfg, &palette_rc, &split_state, &title_label_rc) {
         Some(p) => p,
         None => return,
     };
     root_holder.append(&pane.widget);
+    // Initialize title from initial pane if available.
+    // (will update on focus/poll)
 
-    // Reserve top area for floating controls so terminal text is not covered.
-    let top_spacer = GtkBox::new(Orientation::Horizontal, 0);
-    top_spacer.set_size_request(-1, 30);
-    top_spacer.add_css_class("termora-top-inset");
+    let top_bar = GtkBox::new(Orientation::Horizontal, 0);
+    top_bar.set_size_request(-1, 30);
+    top_bar.add_css_class("termora-top-inset");
+    top_bar.append(&title_label);
     let content_box = GtkBox::new(Orientation::Vertical, 0);
     content_box.add_css_class("termora-surface-frame");
-    content_box.append(&top_spacer);
+    content_box.append(&top_bar);
     content_box.append(&root_holder);
 
     let overlay = gtk4::Overlay::new();
@@ -930,6 +980,7 @@ pub fn build_ui(app: &Application) {
                 background-image: none; \
                 opacity: 1; \
              }} \
+             .termora-title-label {{ color: rgba(220,220,220,0.92); font-size: 12px; }} \
              .termora-surface {{ background-color: transparent; }} \
              .termora-pane {{ border: 1px solid transparent; border-radius: 6px; }} \
              .termora-pane.pane-focused {{ border-color: rgba(122, 162, 247, 0.85); }} \
