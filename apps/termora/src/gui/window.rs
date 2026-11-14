@@ -272,11 +272,19 @@ pub fn build_ui(app: &Application) {
                 paths,
                 uri_text
             );
+            // Prefer complete path info for text fallbacks (some targets use text instead of file URIs).
+            let full_paths_text = paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let bytes_text_full = glib::Bytes::from_owned(full_paths_text.into_bytes());
             let bytes_uri = glib::Bytes::from_owned(uri_text.into_bytes());
 
+            // Provide URI list and plain text (full paths) for external targets.
             let providers = vec![
-                gdk::ContentProvider::for_bytes("text/plain;charset=utf-8", &bytes_text),
                 gdk::ContentProvider::for_bytes("text/uri-list", &bytes_uri),
+                gdk::ContentProvider::for_bytes("text/plain;charset=utf-8", &bytes_text_full),
             ];
             Some(gdk::ContentProvider::new_union(&providers))
         } else {
