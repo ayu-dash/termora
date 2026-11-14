@@ -1,8 +1,9 @@
 # Rust
 /target/
+**/target/
 **/*.rs.bk
 
-# Cargo (keep Cargo.lock for binary app once created)
+# Cargo (keep root Cargo.lock for binary app; prototype locks may be generated locally)
 # Cargo.lock
 
 # IDE/editor
