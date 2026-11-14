@@ -38,11 +38,14 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo check --workspace --all-features
 cargo test --workspace --all-features
 
-cargo run -p termora                        # headless core smoke test
+# Run Termora
+cargo run -p termora                        # interactive session in a TTY (Unix); smoke test in non-TTY
+cargo run -p termora -- --interactive|-i    # force interactive host-terminal session
 cargo run -p termora -- --cmd "echo hi"     # run a shell command via PTY/core session
-cargo run -p termora -- --interactive       # interactive shell in current terminal (Unix)
+cargo run -p termora -- -e "ls -la"         # execute command via PTY/core session
+cargo run -p termora -- --smoke             # headless core smoke test
 cargo run -p termora -- --print-default-config
-cargo run -p termora -- --version
+cargo run -p termora -- --help
 ```
 
 > **Note:** a native GTK terminal window is not launched yet. GUI work (ADR-001/005) is currently blocked in environments missing verified GTK4 development packages/`pkg-config`; the headless and interactive modes exercise the real PTY+engine+session core.
