@@ -246,11 +246,21 @@ pub fn build_ui(app: &Application) {
     let session_src = session_rc.clone();
     let selection_src = selection_rc.clone();
     drag_source.connect_prepare(move |_src, _x, _y| {
-        let text = {
+        let (text, can_drag_out) = {
             let sel = selection_src.borrow();
-            let s = session_src.borrow();
-            selected_text(&s, &sel)
-        }?;
+            let can_drag_out = !sel.active && sel.normalized().is_some();
+            let text = if can_drag_out {
+                let s = session_src.borrow();
+                selected_text(&s, &sel)
+            } else {
+                None
+            };
+            (text, can_drag_out)
+        };
+        if !can_drag_out {
+            return None;
+        }
+        let text = text?;
         let paths = selected_existing_paths(&text);
         let bytes_text = glib::Bytes::from_owned(text.clone().into_bytes());
 
