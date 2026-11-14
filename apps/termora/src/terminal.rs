@@ -272,6 +272,52 @@ impl TerminalEngine {
         Some(s)
     }
 
+    /// Find next/previous occurrence of `needle` in terminal buffer (including scrollback).
+    /// Returns (grid_line, byte/char column index in trimmed-right line context not guaranteed; returns char col).
+    /// Search is case-insensitive for ASCII in a simple way by lowercasing both.
+    pub fn search(
+        &self,
+        needle: &str,
+        start_grid_line: i32,
+        forward: bool,
+    ) -> Option<(i32, usize)> {
+        let needle = needle.trim_end();
+        if needle.is_empty() {
+            return None;
+        }
+        let needle_l = needle.to_lowercase();
+        let history = self.term.grid().history_size() as i32;
+        let bottom = self.size.rows as i32 - 1;
+        let top = -history;
+        let mut line = start_grid_line.clamp(top, bottom);
+        // avoid infinite loop
+        for _ in 0..=(history as usize + self.size.rows + 1) {
+            if let Some(text) = self.grid_line_text(line) {
+                let hay = text.to_lowercase();
+                if let Some(col_byte) = hay.find(&needle_l) {
+                    // convert byte index to char index
+                    let col = hay[..col_byte].chars().count();
+                    return Some((line, col));
+                }
+            }
+            if forward {
+                line += 1;
+                if line > bottom {
+                    line = top;
+                }
+            } else {
+                line -= 1;
+                if line < top {
+                    line = bottom;
+                }
+            }
+            if line == start_grid_line {
+                break;
+            }
+        }
+        None
+    }
+
     /// OSC 8 hyperlink URI at a viewport cell, if any.
     pub fn hyperlink_at_viewport(&self, viewport_row: usize, col: usize) -> Option<String> {
         if viewport_row >= self.size.rows || col >= self.size.cols {

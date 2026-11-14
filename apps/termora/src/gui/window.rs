@@ -103,6 +103,82 @@ struct SplitState {
     runtimes: Vec<PaneRuntime>,
 }
 
+#[derive(Clone)]
+struct SearchUi {
+    entry: gtk4::SearchEntry,
+    container: gtk4::Box,
+    last_match: Rc<RefCell<Option<(i32, usize)>>>,
+}
+
+fn focused_runtime(split_state: &Rc<RefCell<SplitState>>) -> Option<PaneRuntime> {
+    let st = split_state.borrow();
+    st.runtimes
+        .iter()
+        .find(|rt| rt.drawing_area.has_focus())
+        .cloned()
+        .or_else(|| st.runtimes.first().cloned())
+}
+
+fn focus_focused_or_first_pane(split_state: &Rc<RefCell<SplitState>>) {
+    if let Some(rt) = focused_runtime(split_state) {
+        rt.drawing_area.grab_focus();
+    }
+}
+
+fn perform_search(
+    split_state: &Rc<RefCell<SplitState>>,
+    search_ui: &Rc<SearchUi>,
+    query: &str,
+    forward: bool,
+) {
+    let query = query.trim();
+    if query.is_empty() {
+        *search_ui.last_match.borrow_mut() = None;
+        return;
+    }
+    let Some(rt) = focused_runtime(split_state) else {
+        return;
+    };
+    let Ok(mut sess) = rt.session.try_borrow_mut() else {
+        return;
+    };
+    let (_cols, rows) = sess.engine.size();
+    let history = sess.engine.history_size() as i32;
+    let bottom = rows as i32 - 1;
+    let display_offset = sess.engine.display_offset() as i32;
+    let top_visible = -display_offset;
+    let mut start = search_ui
+        .last_match
+        .borrow()
+        .map(|(l, _)| l)
+        .unwrap_or(if forward {
+            top_visible
+        } else {
+            bottom - display_offset
+        });
+    start += if forward { 1 } else { -1 };
+    start = start.clamp(-history, bottom);
+
+    if let Some((line, col)) = sess.engine.search(query, start, forward) {
+        *search_ui.last_match.borrow_mut() = Some((line, col));
+        // Scroll to show match with context.
+        let rows_i = rows as i32;
+        let target_top = line - (rows_i / 4).max(0);
+        let mut new_offset = -target_top;
+        new_offset = new_offset.clamp(0, history);
+        let cur = display_offset;
+        if new_offset > cur {
+            sess.engine.scroll_display_up((new_offset - cur) as usize);
+        } else if new_offset < cur {
+            sess.engine.scroll_display_down((cur - new_offset) as usize);
+        }
+        drop(sess);
+        rt.drawing_area.queue_draw();
+    } else {
+        *search_ui.last_match.borrow_mut() = None;
+    }
+}
+
 fn collect_descendant_drawing_areas(widget: &gtk4::Widget, out: &mut Vec<DrawingArea>) {
     if let Ok(da) = widget.clone().downcast::<DrawingArea>() {
         out.push(da);
@@ -200,6 +276,7 @@ fn create_pane(
     palette_rc: &Rc<ColorConfig>,
     split_state: &Rc<RefCell<SplitState>>,
     title_label: &Rc<gtk4::Label>,
+    search_ui: &Rc<SearchUi>,
 ) -> Option<Pane> {
     let session_cfg = SessionConfig::from_app_config(app_cfg);
     let font_family = app_cfg.font.family.clone();
@@ -252,6 +329,7 @@ fn create_pane(
     let app_cfg_for_key = app_cfg.clone();
     let palette_for_key = palette_rc.clone();
     let title_for_key = title_label.clone();
+    let search_for_key = search_ui.clone();
     key_controller.connect_key_pressed(move |_ctrl, keyval, _keycode, modifier| {
         let ctrl = modifier.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = modifier.contains(gdk::ModifierType::SHIFT_MASK);
@@ -417,6 +495,7 @@ fn create_pane(
                         &palette_for_key,
                         &split_for_key,
                         &title_for_key,
+                        &search_for_key,
                     ) {
                         let focus_da = new_pane.drawing_area.clone();
                         if let Some(leaf) = drawing_key
@@ -468,6 +547,7 @@ fn create_pane(
                         &palette_for_key,
                         &split_for_key,
                         &title_for_key,
+                        &search_for_key,
                     ) {
                         let focus_da = new_pane.drawing_area.clone();
                         if let Some(leaf) = drawing_key
@@ -512,6 +592,14 @@ fn create_pane(
                     }
                     return glib::Propagation::Stop;
                 }
+                // Ctrl+Shift+F: toggle/focus buffer search for focused pane.
+                if ch == 'F' || ch == 'f' {
+                    search_for_key.container.set_visible(true);
+                    search_for_key.entry.grab_focus();
+                    search_for_key.entry.select_region(0, -1);
+                    return glib::Propagation::Stop;
+                }
+
                 // Ctrl+Shift+C: copy selection if present (clipboard + primary selection, best-effort).
                 if ch == 'C' || ch == 'c' {
                     let text = {
@@ -1269,6 +1357,21 @@ pub fn build_ui(app: &Application) {
         runtimes: Vec::new(),
     }));
 
+    // Search UI (buffer search, acts on focused pane)
+    let search_entry = gtk4::SearchEntry::new();
+    search_entry.set_placeholder_text(Some("Search… (Enter: next, Shift+Enter: prev, Esc: close)"));
+    search_entry.set_hexpand(false);
+    search_entry.set_width_chars(28);
+    let search_container = GtkBox::new(Orientation::Horizontal, 0);
+    search_container.append(&search_entry);
+    search_container.set_visible(false);
+    search_container.set_margin_end(110);
+    let search_ui_rc = Rc::new(SearchUi {
+        entry: search_entry.clone(),
+        container: search_container.clone(),
+        last_match: Rc::new(RefCell::new(None)),
+    });
+
     // Top area: dynamic title of focused pane + space for window controls.
     let title_label = gtk4::Label::new(Some("Termora"));
     title_label.set_halign(gtk4::Align::Start);
@@ -1277,11 +1380,16 @@ pub fn build_ui(app: &Application) {
     title_label.set_ellipsize(pango::EllipsizeMode::End);
     title_label.set_xalign(0.0);
     title_label.set_margin_start(12);
-    title_label.set_margin_end(110);
     title_label.add_css_class("termora-title-label");
     let title_label_rc = Rc::new(title_label.clone());
 
-    let pane = match create_pane(&app_cfg, &palette_rc, &split_state, &title_label_rc) {
+    let pane = match create_pane(
+        &app_cfg,
+        &palette_rc,
+        &split_state,
+        &title_label_rc,
+        &search_ui_rc,
+    ) {
         Some(p) => p,
         None => return,
     };
@@ -1289,10 +1397,11 @@ pub fn build_ui(app: &Application) {
     // Initialize title from initial pane if available.
     // (will update on focus/poll)
 
-    let top_bar = GtkBox::new(Orientation::Horizontal, 0);
+    let top_bar = GtkBox::new(Orientation::Horizontal, 6);
     top_bar.set_size_request(-1, 30);
     top_bar.add_css_class("termora-top-inset");
     top_bar.append(&title_label);
+    top_bar.append(&search_container);
     let content_box = GtkBox::new(Orientation::Vertical, 0);
     content_box.add_css_class("termora-surface-frame");
     content_box.append(&top_bar);
@@ -1419,6 +1528,44 @@ pub fn build_ui(app: &Application) {
             &provider,
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+    }
+
+    // Wire search UI behavior
+    {
+        let split_for_search = split_state.clone();
+        let search_ui_search = search_ui_rc.clone();
+        search_entry.connect_activate(move |entry| {
+            let query = entry.text().to_string();
+            perform_search(&split_for_search, &search_ui_search, &query, true);
+        });
+        let split_for_stop = split_state.clone();
+        let search_ui_stop = search_ui_rc.clone();
+        search_entry.connect_stop_search(move |_entry| {
+            search_ui_stop.container.set_visible(false);
+            *search_ui_stop.last_match.borrow_mut() = None;
+            focus_focused_or_first_pane(&split_for_stop);
+        });
+        let search_key = gtk4::EventControllerKey::new();
+        let split_for_key_search = split_state.clone();
+        let search_ui_key = search_ui_rc.clone();
+        search_key.connect_key_pressed(move |_ctrl, keyval, _kc, modifier| {
+            use gtk4::gdk::Key;
+            if keyval == Key::Escape {
+                search_ui_key.container.set_visible(false);
+                *search_ui_key.last_match.borrow_mut() = None;
+                focus_focused_or_first_pane(&split_for_key_search);
+                return glib::Propagation::Stop;
+            }
+            if (keyval == Key::Return || keyval == Key::KP_Enter)
+                && modifier.contains(gdk::ModifierType::SHIFT_MASK)
+            {
+                let query = search_ui_key.entry.text().to_string();
+                perform_search(&split_for_key_search, &search_ui_key, &query, false);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        search_entry.add_controller(search_key);
     }
 
     window.present();
