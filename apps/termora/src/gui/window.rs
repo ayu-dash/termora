@@ -428,50 +428,58 @@ pub fn build_ui(app: &Application) {
     });
 
     if let Some(display) = gdk::Display::default() {
+        let theme = theme_colors_for(&drawing_area);
+        let bg_css = format!(
+            "rgb({},{},{})",
+            (theme.bg.0 * 255.0).round() as u8,
+            (theme.bg.1 * 255.0).round() as u8,
+            (theme.bg.2 * 255.0).round() as u8
+        );
         let provider = gtk4::CssProvider::new();
-        provider.load_from_data(
-            "window.termora-window, window.termora-window.background { \
+        provider.load_from_data(&format!(
+            "window.termora-window, window.termora-window.background {{ \
                 background-color: transparent; \
                 border: none; \
                 box-shadow: none; \
                 outline: none; \
-             } \
-             .termora-overlay-root { background-color: transparent; } \
-             .termora-surface-frame { \
-                background-color: @view_bg_color; \
+             }} \
+             .termora-overlay-root {{ background-color: transparent; }} \
+             .termora-surface-frame {{ \
+                background-color: {bg}; \
                 background-image: none; \
                 border-radius: 12px; \
                 overflow: hidden; \
                 border: none; \
                 box-shadow: none; \
-             } \
-             .termora-top-inset { \
-                background-color: @view_bg_color; \
+             }} \
+             .termora-top-inset {{ \
+                background-color: {bg}; \
                 background-image: none; \
                 opacity: 1; \
-             } \
-             .termora-surface { background-color: transparent; } \
-             .termora-dynamic-island { \
+             }} \
+             .termora-surface {{ background-color: transparent; }} \
+             .termora-dynamic-island {{ \
                 background: transparent; background-image: none; \
                 border-radius: 0; \
                 padding: 0; \
                 margin: 0; \
                 border: none; \
                 box-shadow: none; \
-             } \
-             .termora-dynamic-island .island-btn { \
+             }} \
+             .termora-dynamic-island .island-btn {{ \
                 min-height: 14px; min-width: 14px; padding: 0; margin: 0; \
                 border-radius: 999px; border: none; box-shadow: none; \
                 background-image: none; outline: none; \
                 -gtk-icon-size: 0px; \
                 color: transparent; \
-             } \
-             .termora-dynamic-island .island-btn.close { background-color: #ff5f57; } \
-             .termora-dynamic-island .island-btn.minimize { background-color: #febc2e; } \
-             .termora-dynamic-island .island-btn.maximize { background-color: #28c840; } \
-             .termora-dynamic-island .island-btn:hover { filter: brightness(0.92); } \
-             .termora-dynamic-island .island-btn:active { filter: brightness(0.85); }",
-        );
+             }} \
+             .termora-dynamic-island .island-btn.close {{ background-color: #ff5f57; }} \
+             .termora-dynamic-island .island-btn.minimize {{ background-color: #febc2e; }} \
+             .termora-dynamic-island .island-btn.maximize {{ background-color: #28c840; }} \
+             .termora-dynamic-island .island-btn:hover {{ filter: brightness(0.92); }} \
+             .termora-dynamic-island .island-btn:active {{ filter: brightness(0.85); }}",
+            bg = bg_css
+        ));
         gtk4::style_context_add_provider_for_display(
             &display,
             &provider,
