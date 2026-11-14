@@ -52,8 +52,10 @@ impl TerminalEngine {
             cols: cols as usize,
             rows: rows as usize,
         };
-        let mut config = TermConfig::default();
-        config.scrolling_history = scrollback_lines;
+        let config = TermConfig {
+            scrolling_history: scrollback_lines,
+            ..TermConfig::default()
+        };
         let term = Term::new(config, &size, TermEventListener);
         let parser = ansi::Processor::new();
         Self { term, parser, size }
