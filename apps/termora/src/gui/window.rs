@@ -350,10 +350,10 @@ pub fn build_ui(app: &Application) {
         .child(&container)
         .build();
 
-    // Prefer no client-side GNOME header bar; rely on system/window-manager decorations when possible.
-    let empty_titlebar = GtkBox::new(Orientation::Horizontal, 0);
-    empty_titlebar.set_visible(false);
-    window.set_titlebar(Some(&empty_titlebar));
+    // Minimal header bar to keep window controls (close/minimize/maximize) accessible.
+    let header = gtk4::HeaderBar::new();
+    header.set_show_title_buttons(true);
+    window.set_titlebar(Some(&header));
 
     window.present();
     drawing_area.grab_focus();
