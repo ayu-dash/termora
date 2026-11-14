@@ -85,6 +85,7 @@ pub fn build_ui(app: &Application) {
     drawing_area.set_hexpand(true);
     drawing_area.set_vexpand(true);
     drawing_area.set_focusable(true);
+    drawing_area.add_css_class("termora-surface");
 
     let metrics = Rc::new(RefCell::new(CellMetrics {
         char_width: 9.0,
@@ -377,6 +378,7 @@ pub fn build_ui(app: &Application) {
         .default_height(600)
         .child(&overlay)
         .build();
+    window.add_css_class("termora-window");
 
     // Hide default header bar; controls are provided by floating pill.
     let empty_titlebar = GtkBox::new(Orientation::Horizontal, 0);
@@ -403,7 +405,9 @@ pub fn build_ui(app: &Application) {
     if let Some(display) = gdk::Display::default() {
         let provider = gtk4::CssProvider::new();
         provider.load_from_data(
-            ".termora-dynamic-island { \
+            "window.termora-window, window.termora-window.background { border-radius: 12px; } \
+             .termora-surface { border-radius: 12px; } \
+             .termora-dynamic-island { \
                 background-color: rgba(30, 30, 34, 0.92); \
                 border-radius: 999px; \
                 padding: 4px 8px; \
@@ -725,6 +729,8 @@ fn draw_terminal(
     metrics: &Rc<RefCell<CellMetrics>>,
     selection: &Rc<RefCell<Selection>>,
 ) {
+    rounded_rect(cr, 0.0, 0.0, width as f64, height as f64, 12.0);
+    cr.clip();
     cr.set_source_rgb(0.07, 0.07, 0.09);
     cr.rectangle(0.0, 0.0, width as f64, height as f64);
     let _ = cr.fill();
@@ -793,6 +799,21 @@ fn draw_terminal(
         }
     }
     let _ = (cols, width, height);
+}
+
+fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    if r <= 0.0 {
+        cr.rectangle(x, y, w, h);
+        return;
+    }
+    let pi = std::f64::consts::PI;
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -pi / 2.0, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, pi / 2.0);
+    cr.arc(x + r, y + h - r, r, pi / 2.0, pi);
+    cr.arc(x + r, y + r, r, pi, 3.0 * pi / 2.0);
+    cr.close_path();
 }
 
 fn keyval_to_bytes(keyval: gtk4::gdk::Key, modifier: gtk4::gdk::ModifierType) -> Vec<u8> {
