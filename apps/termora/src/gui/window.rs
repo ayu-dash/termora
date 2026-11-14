@@ -396,16 +396,23 @@ fn selected_text(session: &TerminalSession, selection: &Selection) -> Option<Str
 fn selected_existing_paths(text: &str) -> Vec<std::path::PathBuf> {
     let mut paths = Vec::new();
     for raw in text.lines() {
-        let line = raw.trim().trim_matches(|c| c == '\'' || c == '"');
+        let line = raw
+            .trim()
+            .trim_matches(|c| c == '\'' || c == '"' || c == '`');
         if line.is_empty() {
             continue;
         }
+
+        // Prefer explicit path/URI forms; fall back to bare tokens that exist on disk.
         let candidate = if line.starts_with("file://")
             || line.starts_with('/')
             || line.starts_with("~/")
             || line.starts_with("./")
             || line.starts_with("../")
         {
+            Some(line.to_string())
+        } else if !line.contains(char::is_whitespace) {
+            // Accept bare filenames/relative paths (e.g. "AGENTS.md") when they exist.
             Some(line.to_string())
         } else {
             None
@@ -424,9 +431,11 @@ fn selected_existing_paths(text: &str) -> Vec<std::path::PathBuf> {
             candidate
         };
 
-        let path = std::path::PathBuf::from(path_str);
+        let path = std::path::PathBuf::from(&path_str);
         if path.exists() {
-            paths.push(path);
+            // Normalize to absolute path when possible for reliable file URI generation.
+            let resolved = std::fs::canonicalize(&path).unwrap_or(path);
+            paths.push(resolved);
         }
     }
     paths
