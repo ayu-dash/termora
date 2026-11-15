@@ -4,6 +4,7 @@ use crate::shell::quote_posix_shell_paths;
 use crate::term_colors::Rgb;
 use crate::terminal::TerminalClipboardEvent;
 use alacritty_terminal::term::ClipboardType;
+use base64::Engine as _;
 use glib::ControlFlow;
 use gtk4::gdk;
 use gtk4::prelude::*;
@@ -1888,9 +1889,82 @@ fn paths_to_uri_list(paths: &[std::path::PathBuf]) -> String {
 
 /* GdkFileList provider omitted: type access varies across bindings; text/uri-list is provided for compatibility. */
 
+fn json_escape_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                for b in c.to_string().as_bytes() {
+                    out.push_str(&format!("\\u00{:02x}", b));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn session_supports_tfm_drop(session: &TerminalSession) -> bool {
+    let Some(pid) = session.child_process_id() else {
+        return false;
+    };
+    let read_trimmed = |p: String| {
+        std::fs::read_to_string(p)
+            .ok()
+            .map(|s| s.trim_end_matches(['\0', '\n', '\r']).to_string())
+    };
+    if let Some(comm) = read_trimmed(format!("/proc/{pid}/comm")) {
+        if comm == "tfm" || comm.ends_with("/tfm") {
+            return true;
+        }
+    }
+    if let Some(cmdline) = read_trimmed(format!("/proc/{pid}/cmdline")) {
+        let exe = cmdline.split('\0').next().unwrap_or("").trim();
+        if exe == "tfm"
+            || exe.ends_with("/tfm")
+            || exe
+                .rsplit('/')
+                .next()
+                .is_some_and(|n| n == "tfm" || n.starts_with("tfm"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn build_tfm_drop_payload(paths: &[String]) -> String {
+    let mut json = String::from("{\"v\":1,\"type\":\"drop\",\"action\":\"copy\",\"paths\":[");
+    for (i, p) in paths.iter().enumerate() {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push_str(&json_escape_string(p));
+    }
+    json.push_str("]}");
+    let b64 = base64::engine::general_purpose::STANDARD.encode(json.as_bytes());
+    format!("\x1b[200~TFM_DROP:{b64}\x1b[201~")
+}
+
 fn insert_paths(session: &Rc<RefCell<TerminalSession>>, paths: &[String]) {
-    let quoted = quote_posix_shell_paths(paths.iter().map(|s| s.as_str()));
     if let Ok(mut s) = session.try_borrow_mut() {
+        if session_supports_tfm_drop(&s) {
+            let payload = build_tfm_drop_payload(paths);
+            eprintln!(
+                "termora: sending tfm drop payload for {} path(s)",
+                paths.len()
+            );
+            let _ = s.write(payload.as_bytes());
+            return;
+        }
+        let quoted = quote_posix_shell_paths(paths.iter().map(|s| s.as_str()));
         let _ = s.write(quoted.as_bytes());
     }
 }
