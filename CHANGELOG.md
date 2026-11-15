@@ -8,6 +8,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- CLI support for loading an explicit config file via `--config <path>` / `--config=<path>` (with `~` expansion) for all modes, falling back to the default config path or built-in defaults when omitted.
 - Initial repository bootstrap (workspace skeleton, documentation structure, CI baseline, engineering guidelines).
 - `AGENTS.md` and `DESIGN.md` baseline documents.
 - ADR-001..ADR-009 records (drafts/decisions/evidence updates) and git workflow development guide.

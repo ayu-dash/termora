@@ -241,6 +241,12 @@ impl AppConfig {
         Ok(cfg)
     }
 
+    /// Load config from an explicit path. `~`/`~/...` is expanded to the home directory.
+    pub fn load_from_path_str(path: &str) -> Result<Self> {
+        let path = Self::expand_tilde(path);
+        Self::load_from_path(&path)
+    }
+
     pub fn load_default_path() -> Result<Self> {
         let path = Self::default_config_path();
         if let Some(path) = path {
@@ -253,8 +259,29 @@ impl AppConfig {
         Ok(cfg)
     }
 
+    /// Load config from explicit path if provided, otherwise default path/fallback behavior.
+    pub fn load(explicit_path: Option<&str>) -> Result<Self> {
+        if let Some(path) = explicit_path {
+            return Self::load_from_path_str(path);
+        }
+        Self::load_default_path()
+    }
+
     pub fn default_config_path() -> Option<PathBuf> {
         dirs::config_dir().map(|p| p.join("termora").join("config.toml"))
+    }
+
+    pub fn expand_tilde(path: &str) -> PathBuf {
+        if path == "~" {
+            if let Some(home) = dirs::home_dir() {
+                return home;
+            }
+        } else if let Some(rest) = path.strip_prefix("~/") {
+            if let Some(home) = dirs::home_dir() {
+                return home.join(rest);
+            }
+        }
+        PathBuf::from(path)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -370,5 +397,33 @@ mod tests {
         assert!(cfg.cols >= 1);
         assert!(cfg.rows >= 1);
         assert!(!cfg.shell.is_empty());
+    }
+
+    #[test]
+    fn expands_tilde_path() {
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(AppConfig::expand_tilde("~"), home);
+            assert_eq!(
+                AppConfig::expand_tilde("~/config.toml"),
+                home.join("config.toml")
+            );
+        }
+        assert_eq!(
+            AppConfig::expand_tilde("/tmp/x.toml"),
+            std::path::PathBuf::from("/tmp/x.toml")
+        );
+    }
+
+    #[test]
+    fn loads_explicit_config_path() {
+        let dir = std::env::temp_dir().join("termora-test-config-load");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[window]\ncolumns = 111\nrows = 22\n").unwrap();
+        let cfg = AppConfig::load(Some(path.to_string_lossy().as_ref())).unwrap();
+        assert_eq!(cfg.window.columns, 111);
+        assert_eq!(cfg.window.rows, 22);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

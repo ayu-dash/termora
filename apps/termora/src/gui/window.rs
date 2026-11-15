@@ -1357,8 +1357,7 @@ fn create_pane(
     })
 }
 
-pub fn build_ui(app: &Application) {
-    let app_cfg = AppConfig::load_default_path().unwrap_or_default();
+pub fn build_ui(app: &Application, app_cfg: AppConfig) {
     let palette_rc = Rc::new(app_cfg.colors.clone());
 
     let root_holder = GtkBox::new(Orientation::Vertical, 0);

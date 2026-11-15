@@ -27,17 +27,58 @@ fn print_session(session: &TerminalSession) {
 fn print_usage() {
     println!("Termora {}", env!("CARGO_PKG_VERSION"));
     println!("Usage:");
-    println!("  termora                       Start interactive terminal session (TTY) or run smoke test (non-TTY)");
-    println!("  termora --gui                 Start GTK terminal window");
-    println!("  termora -i, --interactive     Start interactive terminal session in current terminal (Unix)");
-    println!("  termora --smoke               Run headless core smoke test");
+    println!("  termora [--config <path>] [mode] [args...]");
+    println!("Modes:");
+    println!("  (default)                     Start interactive terminal session (TTY) or run smoke test (non-TTY)");
+    println!("  --gui                         Start GTK terminal window");
+    println!("  -i, --interactive             Start interactive terminal session in current terminal (Unix)");
+    println!("  --smoke                       Run headless core smoke test");
     println!(
-        "  termora --cmd <shell command> Run command via PTY/session and print visible output"
+        "  --cmd <shell command>         Run command via PTY/session and print visible output"
     );
-    println!("  termora -e <cmd> [args...]    Run command (shell -lc) via PTY/session");
-    println!("  termora --print-default-config Print default config as TOML");
-    println!("  termora -V, --version         Show version");
-    println!("  termora -h, --help            Show this help");
+    println!("  -e <cmd> [args...]            Run command (shell -lc) via PTY/session");
+    println!("  --print-default-config        Print loaded/default config as TOML");
+    println!("  -V, --version                 Show version");
+    println!("  -h, --help                    Show this help");
+    println!("Options:");
+    println!("  --config <path>               Load config from path (supports ~). If omitted, use default config path or built-in defaults.");
+}
+
+fn parse_config_path_and_args(raw: Vec<String>) -> anyhow::Result<(Option<String>, Vec<String>)> {
+    let mut config_path: Option<String> = None;
+    let mut rest: Vec<String> = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        let arg = &raw[i];
+        if arg == "--config" {
+            let value = raw
+                .get(i + 1)
+                .ok_or_else(|| anyhow::anyhow!("--config requires a path"))?;
+            if value.starts_with('-') {
+                anyhow::bail!("--config requires a path");
+            }
+            if config_path.is_some() {
+                anyhow::bail!("--config specified more than once");
+            }
+            config_path = Some(value.clone());
+            i += 2;
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--config=") {
+            if value.is_empty() {
+                anyhow::bail!("--config requires a path");
+            }
+            if config_path.is_some() {
+                anyhow::bail!("--config specified more than once");
+            }
+            config_path = Some(value.to_string());
+            i += 1;
+            continue;
+        }
+        rest.push(arg.clone());
+        i += 1;
+    }
+    Ok((config_path, rest))
 }
 
 fn run_smoke(app_cfg: &AppConfig) -> anyhow::Result<()> {
@@ -73,9 +114,10 @@ fn run_command(app_cfg: &AppConfig, command: String) -> anyhow::Result<()> {
 }
 
 fn main() -> anyhow::Result<()> {
-    let args: Vec<String> = env::args().skip(1).collect();
-    let app_cfg = AppConfig::load_default_path().unwrap_or_default();
+    let raw_args: Vec<String> = env::args().skip(1).collect();
+    let (config_path, args) = parse_config_path_and_args(raw_args)?;
 
+    // For help/version, config is not required (but if provided, we don't need to fail early).
     match args.first().map(String::as_str) {
         Some("--help" | "-h") => {
             print_usage();
@@ -85,6 +127,12 @@ fn main() -> anyhow::Result<()> {
             println!("termora {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
+        _ => {}
+    }
+
+    let app_cfg = AppConfig::load(config_path.as_deref())?;
+
+    match args.first().map(String::as_str) {
         Some("--print-default-config") => {
             print!("{}", app_cfg.to_toml_string()?);
             return Ok(());
@@ -93,7 +141,7 @@ fn main() -> anyhow::Result<()> {
         Some("--gui") => {
             #[cfg(feature = "gui")]
             {
-                return termora::gui::run();
+                return termora::gui::run(app_cfg);
             }
             #[cfg(not(feature = "gui"))]
             {
