@@ -82,7 +82,7 @@ struct DrawContext<'a> {
     selection: &'a Rc<RefCell<Selection>>,
     palette: &'a ColorConfig,
     font_family: &'a str,
-    font_size: f32,
+    font_size: &'a Rc<Cell<f32>>,
     search_ui: &'a Rc<SearchUi>,
     drawing_area: &'a DrawingArea,
 }
@@ -289,7 +289,8 @@ fn create_pane(
 ) -> Option<Pane> {
     let session_cfg = SessionConfig::from_app_config(app_cfg);
     let font_family = app_cfg.font.family.clone();
-    let font_size = app_cfg.font.size;
+    let base_font_size = app_cfg.font.size.max(1.0);
+    let font_size = Rc::new(Cell::new(base_font_size));
 
     let session = match TerminalSession::spawn(session_cfg) {
         Ok(s) => s,
@@ -319,6 +320,7 @@ fn create_pane(
     let font_family_draw = font_family.clone();
     let search_draw = search_ui.clone();
     let drawing_draw_area = drawing_area.clone();
+    let font_size_draw = font_size.clone();
     drawing_area.set_draw_func(move |_area, cr, width, height| {
         let ctx = DrawContext {
             session: &session_draw,
@@ -326,7 +328,7 @@ fn create_pane(
             selection: &selection_draw,
             palette: &palette_draw,
             font_family: &font_family_draw,
-            font_size,
+            font_size: &font_size_draw,
             search_ui: &search_draw,
             drawing_area: &drawing_draw_area,
         };
@@ -343,9 +345,33 @@ fn create_pane(
     let palette_for_key = palette_rc.clone();
     let title_for_key = title_label.clone();
     let search_for_key = search_ui.clone();
+    let font_size_key = font_size.clone();
+    let base_font_size_key = base_font_size;
     key_controller.connect_key_pressed(move |_ctrl, keyval, _keycode, modifier| {
         let ctrl = modifier.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = modifier.contains(gdk::ModifierType::SHIFT_MASK);
+
+        // Zoom controls (font size): Ctrl + '+'/'=' , Ctrl + '-' , Ctrl + '0' (reset)
+        if ctrl {
+            let mut zoom_delta: f32 = 0.0;
+            let mut zoom_reset = false;
+            match keyval {
+                gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add => zoom_delta = 1.0,
+                gdk::Key::minus | gdk::Key::underscore | gdk::Key::KP_Subtract => zoom_delta = -1.0,
+                gdk::Key::_0 | gdk::Key::KP_0 => zoom_reset = true,
+                _ => {}
+            }
+            if zoom_delta != 0.0 || zoom_reset {
+                let new_size = if zoom_reset {
+                    base_font_size_key
+                } else {
+                    (font_size_key.get() + zoom_delta).clamp(6.0, 72.0)
+                };
+                font_size_key.set(new_size);
+                drawing_key.queue_draw();
+                return glib::Propagation::Stop;
+            }
+        }
 
         if ctrl && shift {
             // Focus navigation: arrows and vim keys (h/j/k/l).
@@ -1023,22 +1049,36 @@ fn create_pane(
     });
     drawing_area.add_controller(motion_controller);
 
-    // Mouse wheel / touchpad scrolling: scrollback locally, or report to app when mouse mode active.
+    // Mouse wheel / touchpad: Ctrl+wheel zoom, otherwise scrollback or mouse reporting.
     let scroll_controller =
         gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
     let session_scroll = session_rc.clone();
     let drawing_scroll = drawing_area.clone();
     let metrics_scroll = metrics.clone();
     let last_pointer_scroll = last_pointer.clone();
+    let font_size_scroll = font_size.clone();
+    let base_font_size_scroll = base_font_size;
     scroll_controller.connect_scroll(move |_ctrl, dx, dy| {
         if dy == 0.0 && dx == 0.0 {
             return glib::Propagation::Proceed;
         }
-        let shift = gdk::Display::default()
+        let mods = gdk::Display::default()
             .and_then(|d| d.default_seat())
             .and_then(|s| s.keyboard())
-            .map(|k| k.modifier_state().contains(gdk::ModifierType::SHIFT_MASK))
-            .unwrap_or(false);
+            .map(|k| k.modifier_state())
+            .unwrap_or(gdk::ModifierType::empty());
+        let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
+        let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+
+        // Ctrl+wheel zoom in/out
+        if ctrl && dy != 0.0 {
+            let delta = if dy < 0.0 { 1.0 } else { -1.0 };
+            let new_size = (font_size_scroll.get() + delta).clamp(6.0, 72.0);
+            font_size_scroll.set(new_size);
+            let _ = base_font_size_scroll; // keep for symmetry; reset via Ctrl+0 shortcut
+            drawing_scroll.queue_draw();
+            return glib::Propagation::Stop;
+        }
 
         let (mouse_reporting, sgr) = session_scroll
             .try_borrow()
@@ -1913,8 +1953,9 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
     let _ = cr.fill();
 
     let layout = pangocairo::functions::create_layout(cr);
+    let current_font_size = ctx.font_size.get().max(1.0);
     let base_desc =
-        FontDescription::from_string(&format!("{} {}", ctx.font_family, ctx.font_size.max(1.0)));
+        FontDescription::from_string(&format!("{} {}", ctx.font_family, current_font_size));
     layout.set_font_description(Some(&base_desc));
 
     // Measure cell metrics from 'M' with base font.
