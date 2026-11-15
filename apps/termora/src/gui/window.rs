@@ -1272,6 +1272,7 @@ fn create_pane(
             .try_borrow()
             .map(|s| s.engine.mouse_reporting_enabled())
             .unwrap_or(false);
+        let shift = current_modifiers.contains(gdk::ModifierType::SHIFT_MASK);
 
         let (text, from_selection) = {
             let sel = selection_src.borrow();
@@ -1279,7 +1280,9 @@ fn create_pane(
             if has_completed_selection {
                 let s = session_src.borrow();
                 (selected_text(&s, &sel), true)
-            } else if !mouse_reporting && current_modifiers.contains(gdk::ModifierType::ALT_MASK) {
+            } else if current_modifiers.contains(gdk::ModifierType::ALT_MASK)
+                && (!mouse_reporting || shift)
+            {
                 let s = session_src.borrow();
                 (text_at_point_for_path(x, y, &s, &metrics_src), false)
             } else {
