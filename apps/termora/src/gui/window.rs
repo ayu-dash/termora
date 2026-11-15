@@ -1268,13 +1268,18 @@ fn create_pane(
             .map(|k| k.modifier_state())
             .unwrap_or(gdk::ModifierType::empty());
 
+        let mouse_reporting = session_src
+            .try_borrow()
+            .map(|s| s.engine.mouse_reporting_enabled())
+            .unwrap_or(false);
+
         let (text, from_selection) = {
             let sel = selection_src.borrow();
             let has_completed_selection = !sel.active && sel.normalized().is_some();
             if has_completed_selection {
                 let s = session_src.borrow();
                 (selected_text(&s, &sel), true)
-            } else if current_modifiers.contains(gdk::ModifierType::ALT_MASK) {
+            } else if !mouse_reporting && current_modifiers.contains(gdk::ModifierType::ALT_MASK) {
                 let s = session_src.borrow();
                 (text_at_point_for_path(x, y, &s, &metrics_src), false)
             } else {
