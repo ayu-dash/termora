@@ -2017,10 +2017,10 @@ fn hex_val(b: u8) -> Option<u8> {
 }
 
 fn terminal_font_description(family: &str, size: f32) -> FontDescription {
-    // Prefer user-configured monospace font, with fallbacks for symbols/nerd glyphs.
-    // Keep primary family first for consistent cell metrics.
+    // Rendering font: primary monospace first, with symbol/nerd fallbacks.
+    // Avoid non-monospace fallbacks to reduce layout distortion; grid metrics are measured separately.
     let family = family.trim();
-    let fallback = "Symbols Nerd Font Mono, Symbols Nerd Font, Noto Sans Symbols2, DejaVu Sans Mono, monospace";
+    let fallback = "Symbols Nerd Font Mono, Symbols Nerd Font, DejaVu Sans Mono, monospace";
     let families = if family.is_empty() {
         fallback.to_string()
     } else if family.eq_ignore_ascii_case("monospace") {
@@ -2029,6 +2029,17 @@ fn terminal_font_description(family: &str, size: f32) -> FontDescription {
         format!("{family}, {fallback}")
     };
     FontDescription::from_string(&format!("{families} {}", size.max(1.0)))
+}
+
+fn terminal_measure_font_description(family: &str, size: f32) -> FontDescription {
+    // Measurement font: use primary configured family only for stable monospace cell metrics.
+    let family = family.trim();
+    let family = if family.is_empty() {
+        "monospace"
+    } else {
+        family
+    };
+    FontDescription::from_string(&format!("{family} {}", size.max(1.0)))
 }
 
 fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawContext<'_>) {
@@ -2043,10 +2054,11 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
 
     let layout = pangocairo::functions::create_layout(cr);
     let current_font_size = ctx.font_size.get().max(1.0);
+    let measure_desc = terminal_measure_font_description(ctx.font_family, current_font_size);
     let base_desc = terminal_font_description(ctx.font_family, current_font_size);
-    layout.set_font_description(Some(&base_desc));
 
-    // Measure cell metrics from 'M' with base font.
+    // Measure cell metrics from 'M' using primary font only (stable grid).
+    layout.set_font_description(Some(&measure_desc));
     layout.set_text("M");
     layout.set_attributes(None);
     let (mw, mh) = layout.pixel_size();
@@ -2055,6 +2067,9 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
         m.char_width = mw as f64;
         m.line_height = mh as f64;
     }
+
+    // Use rendering font (with symbol fallbacks) for drawing text.
+    layout.set_font_description(Some(&base_desc));
 
     let (m_w, m_h) = {
         let m = ctx.metrics.borrow();
