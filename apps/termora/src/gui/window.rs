@@ -2016,6 +2016,21 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
+fn terminal_font_description(family: &str, size: f32) -> FontDescription {
+    // Prefer user-configured monospace font, with fallbacks for symbols/nerd glyphs.
+    // Keep primary family first for consistent cell metrics.
+    let family = family.trim();
+    let fallback = "Symbols Nerd Font Mono, Symbols Nerd Font, Noto Sans Symbols2, DejaVu Sans Mono, monospace";
+    let families = if family.is_empty() {
+        fallback.to_string()
+    } else if family.eq_ignore_ascii_case("monospace") {
+        format!("monospace, {fallback}")
+    } else {
+        format!("{family}, {fallback}")
+    };
+    FontDescription::from_string(&format!("{families} {}", size.max(1.0)))
+}
+
 fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawContext<'_>) {
     // Clip to bottom-rounded corners to match the window frame.
     rounded_rect_bottom(cr, 0.0, 0.0, width as f64, height as f64, 12.0);
@@ -2028,8 +2043,7 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
 
     let layout = pangocairo::functions::create_layout(cr);
     let current_font_size = ctx.font_size.get().max(1.0);
-    let base_desc =
-        FontDescription::from_string(&format!("{} {}", ctx.font_family, current_font_size));
+    let base_desc = terminal_font_description(ctx.font_family, current_font_size);
     layout.set_font_description(Some(&base_desc));
 
     // Measure cell metrics from 'M' with base font.
