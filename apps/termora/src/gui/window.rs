@@ -789,8 +789,13 @@ fn create_pane(
                 let col = (p.col as u16).saturating_add(1).max(1);
                 let row_vp = p.row + s.engine.display_offset() as i32;
                 let row = (row_vp.max(0) as u16).saturating_add(1).max(1);
+                let modifier = gdk::Display::default()
+                    .and_then(|d| d.default_seat())
+                    .and_then(|s| s.keyboard())
+                    .map(|k| k.modifier_state())
+                    .unwrap_or(gdk::ModifierType::empty());
                 let mut buf = Vec::new();
-                encode_mouse_event(&mut buf, 0, col, row, true, sgr, false);
+                encode_mouse_event(&mut buf, 0, col, row, true, sgr, false, modifier);
                 let _ = s.write(&buf);
             }
             drawing_drag_begin.grab_focus();
@@ -899,8 +904,13 @@ fn create_pane(
                         let col = (p.col as u16).saturating_add(1).max(1);
                         let row_vp = p.row + s.engine.display_offset() as i32;
                         let row = (row_vp.max(0) as u16).saturating_add(1).max(1);
+                        let modifier = gdk::Display::default()
+                            .and_then(|d| d.default_seat())
+                            .and_then(|s| s.keyboard())
+                            .map(|k| k.modifier_state())
+                            .unwrap_or(gdk::ModifierType::empty());
                         let mut buf = Vec::new();
-                        encode_mouse_event(&mut buf, 0, col, row, true, sgr, true);
+                        encode_mouse_event(&mut buf, 0, col, row, true, sgr, true, modifier);
                         let _ = s.write(&buf);
                     }
                 }
@@ -959,8 +969,13 @@ fn create_pane(
                     let col = (p.col as u16).saturating_add(1).max(1);
                     let row_vp = p.row + s.engine.display_offset() as i32;
                     let row = (row_vp.max(0) as u16).saturating_add(1).max(1);
+                    let modifier = gdk::Display::default()
+                        .and_then(|d| d.default_seat())
+                        .and_then(|s| s.keyboard())
+                        .map(|k| k.modifier_state())
+                        .unwrap_or(gdk::ModifierType::empty());
                     let mut buf = Vec::new();
-                    encode_mouse_event(&mut buf, 0, col, row, false, sgr, false);
+                    encode_mouse_event(&mut buf, 0, col, row, false, sgr, false, modifier);
                     let _ = s.write(&buf);
                 }
             }
@@ -1104,7 +1119,7 @@ fn create_pane(
             let button = if dy < 0.0 { 64 } else { 65 };
             let mut buf = Vec::new();
             for _ in 0..count {
-                encode_mouse_event(&mut buf, button, col, row, true, sgr, false);
+                encode_mouse_event(&mut buf, button, col, row, true, sgr, false, mods);
                 if !sgr {
                     // non-SGR wheel usually only press-like events
                 } else {
@@ -2630,6 +2645,7 @@ fn pointer_cell_1based(
     Some((col1, row1))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn encode_mouse_event(
     out: &mut Vec<u8>,
     button: u8,
@@ -2638,18 +2654,29 @@ fn encode_mouse_event(
     press: bool,
     sgr: bool,
     motion: bool,
+    modifier: gtk4::gdk::ModifierType,
 ) {
     let mut cb = button;
     if motion {
         cb = cb.saturating_add(32);
     }
     if sgr {
+        if modifier.contains(gtk4::gdk::ModifierType::SHIFT_MASK) {
+            cb = cb.saturating_add(4);
+        }
+        if modifier.contains(gtk4::gdk::ModifierType::ALT_MASK) {
+            cb = cb.saturating_add(8);
+        }
+        if modifier.contains(gtk4::gdk::ModifierType::CONTROL_MASK) {
+            cb = cb.saturating_add(16);
+        }
         // SGR: CSI < Cb ; Cx ; Cy M/m
         let suffix = if press { 'M' } else { 'm' };
         let s = format!("\x1b[<{};{};{}{}", cb, col.max(1), row.max(1), suffix);
         out.extend_from_slice(s.as_bytes());
     } else {
-        // X10/normal: ESC [ M Cb Cx Cy (values offset by 32), limited range
+        // X10/normal: ESC [ M Cb Cx Cy (values offset by 32), limited range.
+        // (modifier bits are not encoded here)
         let cx = (col.clamp(1, 223) as u8).saturating_add(32);
         let cy = (row.clamp(1, 223) as u8).saturating_add(32);
         let b = if press { cb.saturating_add(32) } else { 32 + 3 };
