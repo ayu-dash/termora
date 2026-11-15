@@ -1330,7 +1330,7 @@ fn create_pane(
     });
     drawing_area.add_controller(drag_source);
 
-    // Drop target: insert file paths as safely quoted text (no execution).
+    // Drop target: insert file paths as safely quoted text (no execution), or route to tfm.
     let drop_text = DropTarget::new(glib::types::Type::STRING, gdk::DragAction::COPY);
     let session_drop_text = session_rc.clone();
     drop_text.connect_drop(move |_target, value, _x, _y| {
@@ -1919,29 +1919,73 @@ fn json_escape_string(s: &str) -> String {
     out
 }
 
-fn session_supports_tfm_drop(session: &TerminalSession) -> bool {
-    let Some(pid) = session.child_process_id() else {
+fn is_tfm_process(pid: u32) -> bool {
+    if pid == 0 {
         return false;
-    };
+    }
     let read_trimmed = |p: String| {
         std::fs::read_to_string(p)
             .ok()
             .map(|s| s.trim_end_matches(['\0', '\n', '\r']).to_string())
     };
     if let Some(comm) = read_trimmed(format!("/proc/{pid}/comm")) {
-        if comm == "tfm" || comm.ends_with("/tfm") {
+        let name = comm.rsplit('/').next().unwrap_or(comm.as_str()).trim();
+        if name == "tfm" {
             return true;
         }
     }
     if let Some(cmdline) = read_trimmed(format!("/proc/{pid}/cmdline")) {
         let exe = cmdline.split('\0').next().unwrap_or("").trim();
-        if exe == "tfm"
-            || exe.ends_with("/tfm")
-            || exe
-                .rsplit('/')
-                .next()
-                .is_some_and(|n| n == "tfm" || n.starts_with("tfm"))
-        {
+        let name = exe.rsplit('/').next().unwrap_or(exe).trim();
+        if name == "tfm" || name.starts_with("tfm-") || exe.ends_with("/tfm") {
+            return true;
+        }
+    }
+    false
+}
+
+fn session_supports_tfm_drop(session: &TerminalSession) -> bool {
+    let Some(pid) = session.child_process_id() else {
+        return false;
+    };
+    if is_tfm_process(pid) {
+        return true;
+    }
+    // If shell is the direct child, tfm may be running as a descendant in the same session.
+    // Best-effort: scan /proc for processes whose parent/session chain includes this pid and
+    // whose command is tfm (cheap bounded scan).
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let Some(fname) = fname.to_str() else {
+            continue;
+        };
+        let Ok(other_pid) = fname.parse::<u32>() else {
+            continue;
+        };
+        if other_pid == pid || !is_tfm_process(other_pid) {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{other_pid}/stat")) else {
+            continue;
+        };
+        // format: pid (comm) state ppid ...
+        let Some(end) = stat.rfind(") ") else {
+            continue;
+        };
+        let rest = &stat[end + 2..];
+        let mut parts = rest.split_whitespace();
+        let _state = parts.next();
+        let ppid: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        if ppid == pid {
+            return true;
+        }
+        // also check session id (sid) field: state ppid pgrp session ...
+        let _pgrp = parts.next();
+        let sid: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        if sid == pid {
             return true;
         }
     }
