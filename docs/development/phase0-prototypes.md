@@ -1,7 +1,7 @@
 # Phase 0 — Prototype & Evaluation Plan
 
 > **Purpose:** de-risk core architectural decisions before production implementation.  
-> **Status:** planning aid (not a claim of completed evaluation).  
+> **Status:** historical plan with recorded spike artifacts; implementation has progressed beyond Phase 0, but ADRs/evaluations should still be treated as evidence-based (not all decisions are fully closed).  
 > **Rule:** prototypes must be isolated, measurable, and feed ADR acceptance; do not merge spikes into production paths without review.
 
 ## Environment prerequisites (verify per machine)

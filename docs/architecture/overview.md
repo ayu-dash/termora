@@ -1,16 +1,19 @@
-# Architecture Overview (Bootstrap)
+# Architecture Overview
 
-> Status: placeholder aligned with Phase 0. See [`../../DESIGN.md`](../../DESIGN.md) for the current baseline.
+> Status: living summary (early implementation). See [`../../DESIGN.md`](../../DESIGN.md) for the design baseline and [`../decisions/`](../decisions/) for ADRs.
 
-This document will be updated as implementation begins to reflect the actual module boundaries, dependency directions, and data flows.
+This document summarizes the current high-level boundaries in the repository. It is not a complete or final architecture description.
 
-## Planned boundaries
-- **Application/GUI (GTK)** — composition root, windows, event loop integration
-- **Terminal session** — session lifecycle coordination
-- **Terminal engine adapter** — VT/state processing boundary (engine to be selected via ADR-002)
-- **PTY backend & I/O bridge** — process/PTY lifecycle and byte-stream transport (ADR-003/004)
-- **Renderer** — draws terminal state snapshots (no VT parsing)
-- **Desktop integration** — clipboard, drag and drop (safe, no auto-exec)
-- **Configuration** — defaults, parsing, validation, migration
+## Current boundaries (implemented/in progress)
+- **CLI & application entry (`apps/termora/src/main.rs`, `interactive`)** — argument parsing, config loading/dispatch, interactive host-terminal and headless modes.
+- **GUI (`apps/termora/src/gui/`)** — GTK4 window/composition and terminal drawing/input/selection/split behavior (basic, evolving).
+- **Configuration (`config`)** — TOML config parsing/validation/defaults and session config resolution.
+- **Terminal session (`session`, `session_manager`)** — session lifecycle coordination between PTY I/O and terminal engine state/events.
+- **Terminal engine adapter (`terminal`)** — VT/terminal state processing boundary over `alacritty_terminal` (incremental byte stream, modes, viewport/render data).
+- **PTY backend (`pty`)** — PTY/process spawn, I/O, resize, and cleanup via `portable-pty`.
+- **Input/shell helpers (`input`, `shell`)** — key/mouse encoding helpers and safe shell quoting for inserted paths.
+- **Color/render helpers (`term_colors`)** — palette/indexed/spec color resolution for rendering.
 
-No production terminal features are implemented yet.
+## Notes
+- Prototypes in `prototypes/` are isolated Phase 0 evaluation artifacts, not production paths.
+- Many compatibility, rendering, desktop-integration, and protocol behaviors are partial and require validation; avoid treating this overview as proof of full support.

@@ -10,9 +10,9 @@ Termora is a modern, modular Linux terminal emulator written in Rust. The reposi
 Build a correct, compatible, responsive, secure, and extensible Linux terminal emulator with native desktop integration, designed to stand on its own and (later) serve as a foundation for external integrations.
 
 ## Current repository state
-- `apps/termora` — core modules (`config`, `pty`, `terminal`, `session`) and a headless smoke run (`cargo run -p termora`)
-- `docs/` — architecture, ADRs (001–009), development/testing docs, prototype notes
-- `prototypes/` — isolated Phase 0 spikes (PTY/engine/GTK placeholders & evidence)
+- `apps/termora` — terminal core and CLI (`config`, `pty`, `terminal`, `session`, input/shell helpers), interactive/headless modes, and an initial GTK4 GUI (`--gui`, feature `gui`)
+- `docs/` — architecture overview, ADRs (001–009), development/testing docs, and feature plans/specs
+- `prototypes/` — isolated Phase 0 spike sources and notes (PTY/engine/GTK evaluation artifacts)
 - `AGENTS.md`, `DESIGN.md` — engineering and design baselines
 
 ## Priorities (in order)
@@ -52,7 +52,21 @@ cargo run -p termora -- --help
 
 Use `--config <path>` (or `--config=<path>`, supports `~`) to load a specific config file for any mode; if omitted, Termora uses `~/.config/termora/config.toml` when present, otherwise built-in defaults.
 
-> **GUI:** built with GTK4 (feature `gui`, enabled by default). Requires GTK4 development/runtime libraries available on the system (verified with `pkg-config --modversion gtk4`). The current GUI provides a basic terminal view with configurable 16-color ANSI palette and SGR-aware rendering (colors and common text attributes such as bold/bright, dim, italic, underline/strikeout where supported), keyboard input forwarding (including common application cursor/keypad modes, `Shift+Tab`, and `Alt+Backspace`), PTY polling/resize, file drag-and-drop (URI list → safely quoted path insertion, no auto-exec), and basic shell splits including nested splits (`Ctrl+Shift+D` vertical, `Ctrl+Shift+E` horizontal) with focus navigation (`Ctrl+Shift+Arrow` or `Ctrl+Shift+H/J/K/L`, plus click-to-focus), close focused pane/collapse split (`Ctrl+Shift+W`), toggle immediate split orientation (`Ctrl+Shift+R`), and swap immediate pane positions (`Ctrl+Shift+S`). Basic mouse reporting is forwarded to apps when mouse mode is enabled (wheel and left-button press/drag/release, motion when supported); hold `Shift` to bypass reporting for local selection/scroll. Initial hyperlink/action support includes OSC 8 hyperlinks (underlined, hover cursor/tooltip) and heuristic URL/path detection with `Ctrl+Click` to open, including basic `path:line:col` parsing, best-effort relative-path resolution via session cwd on Linux, and URI scheme hardening. Bell attention is indicated in the focused pane title (`[!]`) when unfocused, and OSC 52 clipboard store events are integrated with the system clipboard (best-effort). Mouse-report wheel events use tracked pointer position when available. `Ctrl+Shift+C` and finalized selections update primary selection (best-effort across Wayland/X11), and `Ctrl+Shift+V` pastes text (with bracketed paste when enabled) or falls back to image paste by saving clipboard image data to a temporary PNG and inserting its path (raw, wrapped in bracketed paste when enabled). A simple visual scroll-position indicator is shown when history is available, and basic buffer search is available via `Ctrl+Shift+F` (Enter: next, `Shift+Enter`: previous, `Esc`: close) to find, highlight, and scroll to matches in the focused pane. Zoom is supported per pane: `Ctrl`+`+`/`=` or `Ctrl`+mouse wheel to zoom in/out, and `Ctrl`+`0` to reset (runtime only). Rendering fidelity/compatibility/UX are still evolving and require manual validation across environments.
+### GUI (GTK4, basic)
+Built with GTK4 (`gui` feature, enabled by default). Requires GTK4 development/runtime libraries (e.g. verify with `pkg-config --modversion gtk4`).
+
+Current capabilities (evolving, manual validation pending across Wayland/X11, fonts, shells, and TUI apps):
+- **Terminal view:** basic text rendering with configurable 16-color ANSI palette and SGR-aware colors/attributes (bold-as-bright, dim/inverse/hidden; italic/underline/strikeout where supported), PTY polling/redraw, resize propagation.
+- **Input:** keyboard forwarding including common app cursor/keypad modes, `Shift+Tab`, and `Alt+Backspace`; basic mouse reporting (wheel, left press/drag/release, motion when enabled) with `Shift` to bypass for local selection/scroll.
+- **Clipboard & paste:** `Ctrl+Shift+V` text paste with bracketed paste when enabled; image paste fallback saves clipboard image to a temporary PNG and inserts its path (best-effort). `Ctrl+Shift+C` and finalized selection update primary selection (best-effort). OSC 52 store integrated with system/primary clipboard (best-effort).
+- **Selection & scrollback:** local selection/auto-scroll basics, visual scroll-position indicator, buffer search `Ctrl+Shift+F` (Enter next, `Shift+Enter` previous, `Esc` close).
+- **Splits & focus:** nested splits `Ctrl+Shift+D` (vertical) / `Ctrl+Shift+E` (horizontal), close `Ctrl+Shift+W`, toggle orientation `Ctrl+Shift+R`, swap `Ctrl+Shift+S`, focus navigation `Ctrl+Shift+Arrow` or `Ctrl+Shift+H/J/K/L` and click-to-focus.
+- **Zoom:** per-pane runtime zoom `Ctrl`+`+`/`=` or `Ctrl`+mouse wheel, reset `Ctrl`+`0`.
+- **Hyperlinks & actions:** OSC 8 underline/hover/tooltip and heuristic URL/path detection with `Ctrl+Click` to open (basic `path:line:col` parsing, best-effort cwd resolution on Linux, URI scheme hardening).
+- **Attention/title:** focused pane title updates (terminal title, `[exited]`/`[failed]`, `[!]` bell attention when unfocused).
+- **Drag and drop:** file/URI drop inserts safely quoted path(s) into the shell (no auto-exec).
+
+Limitations remain in rendering fidelity/shaping/Unicode width, full keyboard/mouse protocols, hyperlink line/column jumping, clipboard consistency across compositors, search UX, and compatibility claims. See [CHANGELOG.md](CHANGELOG.md#known-limitations).
 
 ## Configuration
 
