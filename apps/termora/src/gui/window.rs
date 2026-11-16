@@ -1216,6 +1216,71 @@ fn create_pane(
     });
     drawing_area.add_controller(secondary_click);
 
+    // Forward middle mouse button to PTY when mouse reporting is enabled.
+    let middle_click = GestureClick::new();
+    middle_click.set_button(gdk::BUTTON_MIDDLE);
+    let session_mid_press = session_rc.clone();
+    let metrics_mid_press = metrics.clone();
+    middle_click.connect_pressed(move |_gesture, _n, x, y| {
+        let (mouse_reporting, sgr) = session_mid_press
+            .try_borrow()
+            .map(|s| {
+                (
+                    s.engine.mouse_reporting_enabled(),
+                    s.engine.sgr_mouse_enabled(),
+                )
+            })
+            .unwrap_or((false, false));
+        if !mouse_reporting {
+            return;
+        }
+        let modifier = gdk::Display::default()
+            .and_then(|d| d.default_seat())
+            .and_then(|s| s.keyboard())
+            .map(|k| k.modifier_state())
+            .unwrap_or(gdk::ModifierType::empty());
+        let pos = point_to_cell(x, y, &metrics_mid_press, &session_mid_press);
+        if let (Some(p), Ok(mut s)) = (pos, session_mid_press.try_borrow_mut()) {
+            let col = (p.col as u16).saturating_add(1).max(1);
+            let row_vp = p.row + s.engine.display_offset() as i32;
+            let row = (row_vp.max(0) as u16).saturating_add(1).max(1);
+            let mut buf = Vec::new();
+            encode_mouse_event(&mut buf, 1, col, row, true, sgr, false, modifier);
+            let _ = s.write(&buf);
+        }
+    });
+    let session_mid_release = session_rc.clone();
+    let metrics_mid_release = metrics.clone();
+    middle_click.connect_released(move |_gesture, _n, x, y| {
+        let (mouse_reporting, sgr) = session_mid_release
+            .try_borrow()
+            .map(|s| {
+                (
+                    s.engine.mouse_reporting_enabled(),
+                    s.engine.sgr_mouse_enabled(),
+                )
+            })
+            .unwrap_or((false, false));
+        if !mouse_reporting {
+            return;
+        }
+        let modifier = gdk::Display::default()
+            .and_then(|d| d.default_seat())
+            .and_then(|s| s.keyboard())
+            .map(|k| k.modifier_state())
+            .unwrap_or(gdk::ModifierType::empty());
+        let pos = point_to_cell(x, y, &metrics_mid_release, &session_mid_release);
+        if let (Some(p), Ok(mut s)) = (pos, session_mid_release.try_borrow_mut()) {
+            let col = (p.col as u16).saturating_add(1).max(1);
+            let row_vp = p.row + s.engine.display_offset() as i32;
+            let row = (row_vp.max(0) as u16).saturating_add(1).max(1);
+            let mut buf = Vec::new();
+            encode_mouse_event(&mut buf, 1, col, row, false, sgr, false, modifier);
+            let _ = s.write(&buf);
+        }
+    });
+    drawing_area.add_controller(middle_click);
+
     // Poll PTY output and redraw; handle terminal events (bell/clipboard) and update title.
     let drawing_poll = drawing_area.clone();
     let session_poll = session_rc.clone();
