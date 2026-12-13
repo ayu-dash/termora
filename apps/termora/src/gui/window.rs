@@ -77,9 +77,12 @@ struct CellMetrics {
     line_height: f64,
 }
 
+type KittySurfaceCache = Rc<RefCell<std::collections::HashMap<u64, Rc<gtk4::cairo::ImageSurface>>>>;
+
 struct DrawContext<'a> {
     session: &'a Rc<RefCell<TerminalSession>>,
     metrics: &'a Rc<RefCell<CellMetrics>>,
+    kitty_cache: &'a KittySurfaceCache,
     selection: &'a Rc<RefCell<Selection>>,
     palette: &'a ColorConfig,
     font_family: &'a str,
@@ -313,8 +316,10 @@ fn create_pane(
     }));
     let session_rc = Rc::new(RefCell::new(session));
     let selection_rc = Rc::new(RefCell::new(Selection::default()));
+    let kitty_cache: KittySurfaceCache = Rc::new(RefCell::new(std::collections::HashMap::new()));
 
     let metrics_draw = metrics.clone();
+    let kitty_cache_draw = kitty_cache.clone();
     let session_draw = session_rc.clone();
     let selection_draw = selection_rc.clone();
     let palette_draw = palette_rc.clone();
@@ -326,6 +331,7 @@ fn create_pane(
         let ctx = DrawContext {
             session: &session_draw,
             metrics: &metrics_draw,
+            kitty_cache: &kitty_cache_draw,
             selection: &selection_draw,
             palette: &palette_draw,
             font_family: &font_family_draw,
@@ -2240,6 +2246,66 @@ fn terminal_measure_font_description(family: &str, size: f32) -> FontDescription
     FontDescription::from_string(&format!("{family} {}", size.max(1.0)))
 }
 
+/// Build (and cache) a Cairo surface for a kitty image.
+///
+/// Surfaces are keyed by image generation so a retransmitted image
+/// invalidates its old surface while unchanged frames reuse the cached one.
+fn kitty_surface(
+    cache: &KittySurfaceCache,
+    img: &crate::graphics::kitty::KittyImage,
+) -> Option<Rc<gtk4::cairo::ImageSurface>> {
+    let key = img.generation;
+    {
+        let cache = cache.borrow();
+        if let Some(surface) = cache.get(&key) {
+            return Some(surface.clone());
+        }
+    }
+    let w = img.width.max(1) as i32;
+    let h = img.height.max(1) as i32;
+    let stride = gtk4::cairo::Format::ARgb32
+        .stride_for_width(w as u32)
+        .ok()?;
+    let mut surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, w, h).ok()?;
+    {
+        let mut data = surface.data().ok()?;
+        for y in 0..h as usize {
+            let src_row = y * img.width.max(1) as usize * 4;
+            let dst_row = y * stride as usize;
+            for x in 0..w as usize {
+                let s = src_row + x * 4;
+                if s + 3 >= img.rgba.len() {
+                    continue;
+                }
+                let (r, g, b, a) = (
+                    img.rgba[s] as u32,
+                    img.rgba[s + 1] as u32,
+                    img.rgba[s + 2] as u32,
+                    img.rgba[s + 3] as u32,
+                );
+                // Cairo ARGB32 is premultiplied, little-endian BGRA in memory.
+                let d = dst_row + x * 4;
+                data[d] = ((b * a) / 255) as u8;
+                data[d + 1] = ((g * a) / 255) as u8;
+                data[d + 2] = ((r * a) / 255) as u8;
+                data[d + 3] = a as u8;
+            }
+        }
+    }
+    surface.flush();
+    let surface = Rc::new(surface);
+    {
+        let mut cache = cache.borrow_mut();
+        if cache.len() > 64 {
+            // Clients are expected to delete images they no longer need; this
+            // is only a safety net against unbounded growth.
+            cache.clear();
+        }
+        cache.insert(key, surface.clone());
+    }
+    Some(surface)
+}
+
 fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawContext<'_>) {
     // Clip to bottom-rounded corners to match the window frame.
     rounded_rect_bottom(cr, 0.0, 0.0, width as f64, height as f64, 12.0);
@@ -2297,6 +2363,58 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
     let sel = ctx.selection.borrow();
     let default_bg = Rgb::from(ctx.palette.background);
     let viewport = s.engine.render_viewport(ctx.palette);
+
+    // Collect kitty images to paint over the text: unicode placeholders first
+    // (they encode their own position inside the image), then direct
+    // placements anchored at a cell.
+    let mut kitty_draws: Vec<(
+        std::sync::Arc<crate::graphics::kitty::KittyImage>,
+        i32,
+        i32,
+        u32,
+        u32,
+    )> = Vec::new();
+    {
+        // (id, origin col, origin row) -> (image, max column, max row seen)
+        type GridEntry = (std::sync::Arc<crate::graphics::kitty::KittyImage>, u32, u32);
+        let mut placeholders: std::collections::HashMap<(u32, i32, i32), GridEntry> =
+            std::collections::HashMap::new();
+        for (r, row_cells) in viewport.iter().enumerate() {
+            for (c, cell) in row_cells.iter().enumerate() {
+                let Some(ph) = cell.placeholder else { continue };
+                let id = ph.image_id((cell.fg.r, cell.fg.g, cell.fg.b));
+                let origin_col = c as i32 - ph.col as i32;
+                let origin_row = r as i32 - ph.row as i32;
+                if let Some(img) = s.engine.kitty_image(id) {
+                    let entry = placeholders
+                        .entry((id, origin_col, origin_row))
+                        .or_insert_with(|| (img, 0, 0));
+                    entry.1 = entry.1.max(ph.col as u32);
+                    entry.2 = entry.2.max(ph.row as u32);
+                }
+            }
+        }
+        for ((_, origin_col, origin_row), (img, max_col, max_row)) in placeholders {
+            // The placeholder grid is authoritative: clients size their image
+            // to whole cells and assume their own font metrics.
+            kitty_draws.push((img, origin_col, origin_row, max_col + 1, max_row + 1));
+        }
+        for p in s.engine.kitty_placements() {
+            let Some(img) = s.engine.kitty_image(p.image_id) else {
+                continue;
+            };
+            let (cols, rows) = if p.cols > 0 && p.rows > 0 {
+                (p.cols, p.rows)
+            } else {
+                (
+                    ((img.width as f64 / m_w).ceil() as u32).max(1),
+                    ((img.height as f64 / m_h).ceil() as u32).max(1),
+                )
+            };
+            let viewport_row = p.row + display_offset as i32;
+            kitty_draws.push((img, p.col, viewport_row, cols, rows));
+        }
+    }
     drop(s);
 
     // Current search match highlight (on matched pane while search UI visible).
@@ -2388,6 +2506,11 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
                 c += 1;
                 continue;
             }
+            if cell.placeholder.is_some() {
+                // Kitty unicode placeholder: the image is painted over it.
+                c += 1;
+                continue;
+            }
 
             // Build a run of cells with identical text style/colors starting at c.
             let start = c;
@@ -2409,7 +2532,7 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
                     c += 1;
                     continue;
                 }
-                if cc.style.hidden || cc.c == ' ' {
+                if cc.style.hidden || cc.c == ' ' || cc.placeholder.is_some() {
                     break;
                 }
                 let k = (
@@ -2496,6 +2619,43 @@ fn draw_terminal(cr: &gtk4::cairo::Context, width: i32, height: i32, ctx: &DrawC
             layout.set_attributes(None);
             let _ = run_cells;
         }
+    }
+
+    // Kitty graphics: paint transmitted images at their placement rectangles.
+    for (img, col, row, cols, rows) in std::mem::take(&mut kitty_draws) {
+        if row + rows as i32 <= 0 || row >= rows_u16 as i32 || cols == 0 || rows == 0 {
+            continue;
+        }
+        let px = CONTENT_PADDING_X + col as f64 * m_w;
+        let py = row as f64 * m_h;
+        let cell_box_w = cols as f64 * m_w;
+        let cell_box_h = rows as f64 * m_h;
+        if cell_box_w < 1.0 || cell_box_h < 1.0 {
+            continue;
+        }
+        let Some(surface) = kitty_surface(ctx.kitty_cache, &img) else {
+            continue;
+        };
+        // Fit the image into the cell box while preserving its aspect ratio:
+        // the client and the terminal may disagree slightly on cell metrics.
+        let img_aspect = img.width.max(1) as f64 / img.height.max(1) as f64;
+        let (pw, ph) = if cell_box_w / cell_box_h > img_aspect {
+            (cell_box_h * img_aspect, cell_box_h)
+        } else {
+            (cell_box_w, cell_box_w / img_aspect)
+        };
+        let (px, py) = (px + (cell_box_w - pw) / 2.0, py + (cell_box_h - ph) / 2.0);
+        let _ = cr.save();
+        cr.rectangle(px, py, pw, ph);
+        cr.clip();
+        cr.translate(px, py);
+        cr.scale(pw / img.width.max(1) as f64, ph / img.height.max(1) as f64);
+        let _ = cr.set_source_surface(&*surface, 0.0, 0.0);
+        let pattern = cr.source();
+        pattern.set_filter(gtk4::cairo::Filter::Best);
+        let _ = cr.set_source(&pattern);
+        let _ = cr.paint();
+        let _ = cr.restore();
     }
 
     let _ = cr.restore();

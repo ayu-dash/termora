@@ -40,6 +40,11 @@ impl PtyHandle {
         if let Some(ct) = &config.colorterm {
             cmd.env("COLORTERM", ct);
         }
+        // Hint that Termora supports Kitty graphics protocol (for apps like tfm/chafa)
+        cmd.env("TERM_PROGRAM", "termora");
+        cmd.env("TERMORA", "1");
+        // Optional: some tools check KITTY_WINDOW_ID; setting a dummy value can help
+        cmd.env("KITTY_WINDOW_ID", "1");
         if let Ok(cwd) = std::env::current_dir() {
             cmd.cwd(cwd);
         }

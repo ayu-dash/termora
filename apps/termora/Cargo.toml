@@ -19,6 +19,7 @@ dirs.workspace = true
 nix.workspace = true
 libc.workspace = true
 base64 = "0.22"
+image.workspace = true
 gtk4 = { workspace = true, optional = true }
 glib = { workspace = true, optional = true }
 pango = { workspace = true, optional = true }

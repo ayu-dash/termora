@@ -1,6 +1,7 @@
 //! Terminal engine adapter (alacritty_terminal-backed).
 
 use crate::config::ColorConfig;
+use crate::graphics::kitty::{KittyGraphicsState, KittyImage, KittyPlaceholder, KittyPlacement};
 use crate::term_colors::{self, Rgb};
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -147,6 +148,9 @@ pub struct RenderCell {
     pub underline_color: Option<Rgb>,
     pub style: CellStyle,
     pub hyperlink: Option<String>,
+    /// Decoded kitty unicode-placeholder metadata when the cell is an image
+    /// placeholder (`U+10EEEE` plus row/column/id diacritics).
+    pub placeholder: Option<KittyPlaceholder>,
 }
 
 pub struct TerminalEngine {
@@ -154,6 +158,8 @@ pub struct TerminalEngine {
     parser: ansi::Processor,
     size: TermSize,
     events: Arc<Mutex<TerminalEvents>>,
+    kitty: KittyGraphicsState,
+    kitty_buf: Vec<u8>,
 }
 
 impl TerminalEngine {
@@ -179,11 +185,94 @@ impl TerminalEngine {
             parser,
             size,
             events,
+            kitty: KittyGraphicsState::new(),
+            kitty_buf: Vec::new(),
         }
     }
 
     pub fn process_bytes(&mut self, bytes: &[u8]) {
-        self.parser.advance(&mut self.term, bytes);
+        // Simpler safe approach: only intercept complete Kitty APC sequences ESC _ G ... ST/BEL
+        // found fully inside the current buffer; otherwise pass through to avoid breaking normal VT.
+        let data: Vec<u8> = if self.kitty_buf.is_empty() {
+            bytes.to_vec()
+        } else {
+            let mut buffered = std::mem::take(&mut self.kitty_buf);
+            buffered.extend_from_slice(bytes);
+            buffered
+        };
+
+        // Scan for kitty graphics APC sequences (`ESC _ G ... ST|BEL`) and feed
+        // everything else to the VT parser untouched. A sequence that is split
+        // across reads (including a bare `ESC` or `ESC _` at the end) is kept in
+        // `kitty_buf` and resumed on the next call.
+        let mut pos = 0usize;
+        let mut passthrough_start = 0usize;
+        while pos < data.len() {
+            let Some(offset) = data[pos..].iter().position(|&b| b == 0x1b) else {
+                break;
+            };
+            let at = pos + offset;
+            let remaining = data.len() - at;
+
+            // Not enough bytes yet to know whether this is `ESC _ G`.
+            if remaining == 1 || (remaining == 2 && data[at + 1] == b'_') {
+                if at > passthrough_start {
+                    self.parser
+                        .advance(&mut self.term, &data[passthrough_start..at]);
+                }
+                self.kitty_buf = data[at..].to_vec();
+                return;
+            }
+
+            if remaining < 3 || data[at + 1] != b'_' || data[at + 2] != b'G' {
+                // Some other escape sequence: let the VT parser handle it.
+                pos = at + 1;
+                continue;
+            }
+
+            let header_end = at + 3;
+            let mut terminator: Option<(usize, usize)> = None;
+            let mut scan = header_end;
+            while scan < data.len() {
+                if data[scan] == 0x07 {
+                    terminator = Some((scan, 1));
+                    break;
+                }
+                if data[scan] == 0x1b && scan + 1 < data.len() && data[scan + 1] == b'\\' {
+                    terminator = Some((scan, 2));
+                    break;
+                }
+                scan += 1;
+            }
+
+            let Some((term_pos, term_len)) = terminator else {
+                // Incomplete payload: emit what came before and wait for more.
+                if at > passthrough_start {
+                    self.parser
+                        .advance(&mut self.term, &data[passthrough_start..at]);
+                }
+                self.kitty_buf = data[at..].to_vec();
+                return;
+            };
+
+            if at > passthrough_start {
+                self.parser
+                    .advance(&mut self.term, &data[passthrough_start..at]);
+            }
+            let cursor = {
+                let point = self.term.grid().cursor.point;
+                (point.column.0 as u16, point.line.0.max(0) as u16)
+            };
+            if let Ok(payload) = std::str::from_utf8(&data[header_end..term_pos]) {
+                let _ = self.kitty.handle_apc_g_payload(payload, cursor);
+            }
+            pos = term_pos + term_len;
+            passthrough_start = pos;
+        }
+        if passthrough_start < data.len() {
+            self.parser
+                .advance(&mut self.term, &data[passthrough_start..]);
+        }
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
@@ -196,6 +285,17 @@ impl TerminalEngine {
 
     pub fn size(&self) -> (u16, u16) {
         (self.size.cols as u16, self.size.rows as u16)
+    }
+
+    /// An image previously transmitted by a client, if still stored.
+    pub fn kitty_image(&self, id: u32) -> Option<Arc<KittyImage>> {
+        self.kitty.image(id)
+    }
+
+    /// Direct (cursor anchored) kitty placements. Rows are grid lines, so add
+    /// the current display offset to get viewport rows.
+    pub fn kitty_placements(&self) -> &[KittyPlacement] {
+        self.kitty.placements()
     }
 
     pub fn cursor(&self) -> (i32, usize) {
@@ -347,6 +447,7 @@ impl TerminalEngine {
         for viewport_row in 0..self.size.rows {
             let line = Line(viewport_row as i32 - display_offset);
             let mut row = Vec::with_capacity(self.size.cols);
+            let mut previous_placeholder: Option<KittyPlaceholder> = None;
             for col in 0..self.size.cols {
                 let cell = &self.term.grid()[line][Column(col)];
                 let style = CellStyle::from_flags(cell.flags);
@@ -374,6 +475,11 @@ impl TerminalEngine {
                     .map(|c| term_colors::resolve_color(c, palette, term_colors));
 
                 let ch = if cell.c == '\0' { ' ' } else { cell.c };
+                let placeholder =
+                    KittyPlaceholder::decode_in_row(ch, cell.zerowidth(), previous_placeholder);
+                if let Some(p) = placeholder {
+                    previous_placeholder = Some(p);
+                }
                 let hyperlink = cell.hyperlink().map(|h| h.uri().to_string());
 
                 // Fallback safety: ensure colors are always set.
@@ -385,6 +491,7 @@ impl TerminalEngine {
                     underline_color,
                     style,
                     hyperlink,
+                    placeholder,
                 });
             }
             rows.push(row);
@@ -521,6 +628,47 @@ mod tests {
         assert_ne!(bottom, scrolled);
         engine.scroll_display_bottom();
         assert_eq!(engine.display_offset(), 0);
+    }
+
+    #[test]
+    fn reassembles_kitty_transmit_split_across_reads() {
+        use base64::Engine as _;
+
+        // 3x2 RGB image transmitted as a single kitty APC.
+        let rgb: Vec<u8> = (0..18u8).collect();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&rgb);
+        let mut stream = Vec::new();
+        stream.extend_from_slice(b"hello");
+        stream.extend_from_slice(b"\x1b_Ga=T,f=24,i=42,s=3,v=2,c=3,r=1;");
+        stream.extend_from_slice(encoded.as_bytes());
+        stream.extend_from_slice(b"\x1b\\");
+        stream.extend_from_slice(b"world");
+
+        // Feed the stream with every possible split size: the APC (and the
+        // text around it) must survive being cut at any byte boundary.
+        for split in 1..=stream.len() {
+            let mut engine = TerminalEngine::new(20, 5);
+            for part in stream.chunks(split) {
+                engine.process_bytes(part);
+            }
+            let img = engine
+                .kitty_image(42)
+                .unwrap_or_else(|| panic!("image lost for split {split}"));
+            assert_eq!((img.width, img.height), (3, 2));
+            assert_eq!(img.rgba.len(), 3 * 2 * 4);
+            assert_eq!(engine.line_text(0).as_deref(), Some("helloworld"));
+            assert_eq!(engine.kitty_placements().len(), 1);
+        }
+    }
+
+    #[test]
+    fn kitty_transmit_is_consumed_not_printed() {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode([0u8; 4 * 3]);
+        let payload = format!("\x1b_Ga=T,f=100,i=1,m=0;{encoded}\x1b\\");
+        let mut engine = TerminalEngine::new(20, 5);
+        engine.process_bytes(payload.as_bytes());
+        assert_eq!(engine.line_text(0).as_deref(), Some(""));
     }
 
     #[test]
