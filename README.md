@@ -29,6 +29,26 @@ Build a correct, compatible, responsive, secure, and extensible Linux terminal e
 - From-scratch VT/ANSI parser without strong justification
 - Claiming Wayland/X11/GPU/protocol/app compatibility without implementation and tests
 
+## Install (Linux x86_64)
+
+After a GitHub Release has been published, download and run its installer:
+
+```bash
+curl -fL https://github.com/ayu-dash/termora/releases/latest/download/install.sh \
+  -o install-termora.sh
+sh install-termora.sh
+```
+
+The installer downloads the prebuilt binary, verifies its SHA-256 checksum,
+installs it to `~/.local/bin/termora`, and adds a desktop launcher under
+`$XDG_DATA_HOME/applications` (or `~/.local/share/applications` when
+`XDG_DATA_HOME` is unset). Rust/Cargo and GTK4 development packages are not
+required. Termora still needs GTK4 runtime libraries from the Linux
+distribution. Add `~/.local/bin` to `PATH` to launch it from a terminal if it
+is not already there. Releases are built by GitHub Actions when a `vX.Y.Z` tag
+is pushed. Update the workspace package version to match the tag before
+publishing a release.
+
 ## Build & run (current)
 Requires a Rust toolchain (`rustup`, stable).
 

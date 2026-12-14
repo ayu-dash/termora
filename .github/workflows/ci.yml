@@ -35,3 +35,6 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --all-features
+
+      - name: Test binary installer
+        run: sh tests/install_script_test.sh

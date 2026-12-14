@@ -8,7 +8,7 @@ resolver = "2"
 version = "0.0.0"
 edition = "2021"
 license = "MIT"
-repository = "https://example.invalid/termora"
+repository = "https://github.com/ayu-dash/termora"
 rust-version = "1.75"
 
 [workspace.dependencies]
